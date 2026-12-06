@@ -6,11 +6,11 @@ nodes:
 - role: control-plane
 - role: worker
   extraPortMappings:
-  - containerPort: 8080
+  - containerPort: 31338
     hostPort: 8080
     listenAddress: "0.0.0.0" # Optional, defaults to "0.0.0.0"
 - role: worker
   extraPortMappings:
-  - containerPort: 8080
+  - containerPort: 31338
     hostPort: 8081
     listenAddress: "0.0.0.0" # Optional, defaults to "0.0.0.0"
