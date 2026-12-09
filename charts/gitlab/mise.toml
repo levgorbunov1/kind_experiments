@@ -1,0 +1,13 @@
+[tools]
+kubectl = "1.37.2"
+minikube = "1.39.0"
+helm = "4.3.2"
+stern = "1.35.0"
+yq = "4.53.6"
+gomplate = "5.3.1"
+
+# For linting documentation
+markdownlint-cli2 = "0.23.2"
+lychee = "0.24.2"
+vale = "3.22.0"
+rumdl = "0.2.69"

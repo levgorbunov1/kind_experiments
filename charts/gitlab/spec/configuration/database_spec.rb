@@ -1,0 +1,461 @@
+require 'spec_helper'
+require 'helm_template_helper'
+require 'yaml'
+require 'hash_deep_merge'
+
+describe 'Database configuration' do
+  def database_yml(template,chart_name)
+    template.dig("ConfigMap/test-#{chart_name}",'data','database.yml.erb')
+  end
+
+  let(:default_values) do
+    HelmTemplate.with_defaults(%(
+      global:
+        psql:
+          username: ''
+          database: ''
+          applicationName: nil
+          preparedStatements: ''
+          load_balancing: {}
+          connectTimeout: nil
+          keepalives: nil
+          keepalivesIdle: nil
+          keepalivesInterval: nil
+          keepalivesCount: nil
+          tcpUserTimeout: nil
+    ))
+  end
+
+  describe 'global.psql settings' do
+    context 'when psql.database set globally' do
+      let(:global_values) do
+        default_values.deep_merge(YAML.safe_load(%(
+          global:
+            psql:
+              database: testing
+        )))
+      end
+
+      it 'populates global database to all charts' do
+        template = HelmTemplate.new(global_values)
+        expect(database_yml(template,'webservice')).to include("database: testing")
+        expect(database_yml(template,'toolbox')).to include("database: testing")
+        expect(database_yml(template,'sidekiq')).to include("database: testing")
+      end
+
+      context 'when locally overridden in gitlab.webservice' do
+        let(:local_values) do
+          global_values.deep_merge(YAML.safe_load(%(
+            gitlab:
+              webservice:
+                psql:
+                  database: local
+          )))
+        end
+
+        it 'populates local database to webservice, and global to others' do
+          template = HelmTemplate.new(local_values)
+          expect(database_yml(template,'webservice')).to include("database: local")
+          expect(database_yml(template,'toolbox')).to include("database: testing")
+          expect(database_yml(template,'sidekiq')).to include("database: testing")
+        end
+      end
+    end
+  end
+
+  describe 'global.psql.load_balancing' do
+    describe 'global.psql.load_balancing.hosts' do
+      let(:values) do
+        default_values.deep_merge(YAML.safe_load(%(
+          global:
+            psql:
+              load_balancing:
+                hosts:
+                - secondary-1
+                - secondary-2
+        )))
+      end
+
+      context 'when configured' do
+        it 'populate configuration with load_balancing.hosts array' do
+          t = HelmTemplate.new(values)
+          expect(t.exit_code).to eq(0)
+          expect(t.dig('ConfigMap/test-webservice','data','database.yml.erb')).to include("host: \"psql.example.com\"")
+          expect(t.dig('ConfigMap/test-webservice','data','database.yml.erb')).to include("load_balancing:")
+          expect(t.dig('ConfigMap/test-webservice','data','database.yml.erb')).to include("hosts:")
+          expect(t.dig('ConfigMap/test-webservice','data','database.yml.erb')).to include("- secondary-1")
+        end
+      end
+    end
+
+    describe 'global.psql.load_balancing.discover' do
+      let(:values) do
+        default_values.deep_merge(YAML.safe_load(%(
+          global:
+            psql:
+              host: primary
+              load_balancing:
+                discover:
+                  record: secondary.db.service
+        )))
+      end
+
+      context 'when configured' do
+        it 'populate configuration wtih load_balancing.discover.record' do
+          t = HelmTemplate.new(values)
+          expect(t.exit_code).to eq(0)
+          expect(t.dig('ConfigMap/test-webservice','data','database.yml.erb')).to include("host: \"primary\"")
+          expect(t.dig('ConfigMap/test-webservice','data','database.yml.erb')).to include("load_balancing:")
+          expect(t.dig('ConfigMap/test-webservice','data','database.yml.erb')).to include("discover:")
+          expect(t.dig('ConfigMap/test-webservice','data','database.yml.erb')).to include("record: \"secondary.db.service\"")
+        end
+      end
+    end
+  end
+
+  describe 'When using per chart configuration' do
+    context 'when separate configuration is provided for Sidekiq' do
+      let(:values) do
+        HelmTemplate.with_defaults(%(
+          gitlab:
+            sidekiq:
+              psql:
+                host: psql.other
+                port: 5431
+                database: sidekiq
+                username: sidekiq
+                applicationName: test
+                preparedStatements: true
+                connectTimeout: 55
+                keepalives: 1
+                keepalivesIdle: 5
+                keepalivesInterval: 3
+                keepalivesCount: 3
+                tcpUserTimeout: 13000
+        ))
+      end
+
+      it 'configure webservice with "global", sidekiq with "other"' do
+        t = HelmTemplate.new(values)
+        expect(t.exit_code).to eq(0)
+        # webservice gets "global"
+        expect(t.dig('ConfigMap/test-webservice','data','database.yml.erb')).to include('host: "psql.example.com"')
+          .and match(/connect_timeout: $/)
+          .and match(/keepalives: $/)
+          .and match(/keepalives_idle: $/)
+          .and match(/keepalives_interval: $/)
+          .and match(/keepalives_count: $/)
+          .and match(/tcp_user_timeout: $/)
+        # sidekiq gets "other", with non-defaults
+        expect(t.dig('ConfigMap/test-sidekiq','data','database.yml.erb')).to include('host: "psql.other"')
+        expect(t.dig('ConfigMap/test-sidekiq','data','database.yml.erb')).to include('port: 5431')
+        expect(t.dig('ConfigMap/test-sidekiq','data','database.yml.erb')).to include('database: sidekiq')
+        expect(t.dig('ConfigMap/test-sidekiq','data','database.yml.erb')).to include('username: sidekiq')
+        expect(t.dig('ConfigMap/test-sidekiq','data','database.yml.erb')).to include('application_name: "test"')
+        expect(t.dig('ConfigMap/test-sidekiq','data','database.yml.erb')).to include('prepared_statements: true')
+        expect(t.dig('ConfigMap/test-sidekiq','data','database.yml.erb')).to include('connect_timeout: 55')
+        expect(t.dig('ConfigMap/test-sidekiq','data','database.yml.erb')).to include('keepalives: 1')
+        expect(t.dig('ConfigMap/test-sidekiq','data','database.yml.erb')).to include('keepalives_idle: 5')
+        expect(t.dig('ConfigMap/test-sidekiq','data','database.yml.erb')).to include('keepalives_interval: 3')
+        expect(t.dig('ConfigMap/test-sidekiq','data','database.yml.erb')).to include('keepalives_count: 3')
+        expect(t.dig('ConfigMap/test-sidekiq','data','database.yml.erb')).to include('tcp_user_timeout: 13000')
+      end
+    end
+
+    context 'when separate configuration is provided for Webservice' do
+      let(:values) do
+        HelmTemplate.with_defaults(%(
+          gitlab:
+            webservice:
+              psql:
+                host: psql.other
+                port: 5431
+                database: webservice
+                username: webservice
+                applicationName: ''
+                preparedStatements: true
+                databaseTasks: false
+                password:
+                  secret: other-postgresql-password
+                  key: other-password
+                connectTimeout: 55
+                keepalives: 1
+                keepalivesIdle: 5
+                keepalivesInterval: 3
+                keepalivesCount: 3
+                tcpUserTimeout: 13000
+        ))
+      end
+
+      it 'configure sidekiq with "global", webservice with "other"' do
+        t = HelmTemplate.new(values)
+        expect(t.exit_code).to eq(0)
+        # sidekiq gets "global"
+        expect(t.dig('ConfigMap/test-sidekiq','data','database.yml.erb')).to include('host: "psql.example.com"')
+          .and match(/connect_timeout: $/)
+          .and match(/keepalives: $/)
+          .and match(/keepalives_idle: $/)
+          .and match(/keepalives_interval: $/)
+          .and match(/keepalives_count: $/)
+          .and match(/tcp_user_timeout: $/)
+        sidekiq_secret_mounts =  t.projected_volume_sources('Deployment/test-sidekiq-all-in-1-v2','sidekiq-secrets').select { |item|
+          item['secret']['name'] == 'psql-secret'
+        }
+        expect(sidekiq_secret_mounts.length).to eq(2)
+
+        # webservice gets "other", with non-defaults
+        expect(t.dig('ConfigMap/test-webservice','data','database.yml.erb')).to include('host: "psql.other"')
+        expect(t.dig('ConfigMap/test-webservice','data','database.yml.erb')).to include('port: 5431')
+        expect(t.dig('ConfigMap/test-webservice','data','database.yml.erb')).to include('database: webservice')
+        expect(t.dig('ConfigMap/test-webservice','data','database.yml.erb')).to include('username: webservice')
+        expect(t.dig('ConfigMap/test-webservice','data','database.yml.erb')).to include('application_name: ""')
+        expect(t.dig('ConfigMap/test-webservice','data','database.yml.erb')).to include('prepared_statements: true')
+        expect(t.dig('ConfigMap/test-webservice','data','database.yml.erb')).to include('database_tasks: false')
+        expect(t.dig('ConfigMap/test-webservice','data','database.yml.erb')).to include('connect_timeout: 55')
+        expect(t.dig('ConfigMap/test-webservice','data','database.yml.erb')).to include('keepalives: 1')
+        expect(t.dig('ConfigMap/test-webservice','data','database.yml.erb')).to include('keepalives_idle: 5')
+        expect(t.dig('ConfigMap/test-webservice','data','database.yml.erb')).to include('keepalives_interval: 3')
+        expect(t.dig('ConfigMap/test-webservice','data','database.yml.erb')).to include('keepalives_count: 3')
+        expect(t.dig('ConfigMap/test-webservice','data','database.yml.erb')).to include('tcp_user_timeout: 13000')
+        webservice_secret_mounts =  t.projected_volume_sources('Deployment/test-webservice-default','webservice-secrets').select { |item|
+          item['secret']['name'] == 'other-postgresql-password' && item['secret']['items'][0]['key'] == 'other-password'
+        }
+        expect(webservice_secret_mounts.length).to eq(2)
+      end
+    end
+
+    context 'when overriding only host for Webservice' do
+      let(:values) do
+        HelmTemplate.with_defaults(%(
+          gitlab:
+            webservice:
+              psql:
+                host: psql.other
+        ))
+      end
+
+      it 'only host is overridden' do
+        t = HelmTemplate.new(values)
+        expect(t.exit_code).to eq(0)
+        # sidekiq gets "global"
+        expect(t.dig('ConfigMap/test-sidekiq','data','database.yml.erb')).to include('host: "psql.example.com"')
+        expect(t.dig('ConfigMap/test-sidekiq','data','database.yml.erb')).to include('port: 5432')
+        expect(t.dig('ConfigMap/test-sidekiq','data','database.yml.erb')).to include('database: gitlabhq_production')
+        expect(t.dig('ConfigMap/test-sidekiq','data','database.yml.erb')).to include('username: gitlab')
+        expect(t.dig('ConfigMap/test-sidekiq','data','database.yml.erb')).to include("application_name: \n")
+        expect(t.dig('ConfigMap/test-sidekiq','data','database.yml.erb')).to include('prepared_statements: false')
+          .and match(/connect_timeout: $/)
+          .and match(/keepalives: $/)
+          .and match(/keepalives_idle: $/)
+          .and match(/keepalives_interval: $/)
+          .and match(/keepalives_count: $/)
+          .and match(/tcp_user_timeout: $/)
+        sidekiq_secret_mounts =  t.projected_volume_sources('Deployment/test-sidekiq-all-in-1-v2','sidekiq-secrets').select { |item|
+          item['secret']['name'] == 'psql-secret' && item['secret']['items'][0]['key'] == 'password'
+        }
+        expect(sidekiq_secret_mounts.length).to eq(2)
+        # webservice gets "other", with non-defaults
+        expect(t.dig('ConfigMap/test-webservice','data','database.yml.erb')).to include('host: "psql.other"')
+        expect(t.dig('ConfigMap/test-webservice','data','database.yml.erb')).to include('port: 5432')
+        expect(t.dig('ConfigMap/test-webservice','data','database.yml.erb')).to include('database: gitlabhq_production')
+        expect(t.dig('ConfigMap/test-webservice','data','database.yml.erb')).to include('username: gitlab')
+        expect(t.dig('ConfigMap/test-sidekiq','data','database.yml.erb')).to include("application_name: \n")
+        expect(t.dig('ConfigMap/test-webservice','data','database.yml.erb')).to include('prepared_statements: false')
+          .and match(/connect_timeout: $/)
+          .and match(/keepalives: $/)
+          .and match(/keepalives_idle: $/)
+          .and match(/keepalives_interval: $/)
+          .and match(/keepalives_count: $/)
+          .and match(/tcp_user_timeout: $/)
+        webservice_secret_mounts =  t.projected_volume_sources('Deployment/test-webservice-default','webservice-secrets').select { |item|
+          item['secret']['name'] == 'psql-secret' && item['secret']['items'][0]['key'] == 'password'
+        }
+        expect(webservice_secret_mounts.length).to eq(2)
+      end
+    end
+
+    context 'when setting global password, it is inherited when not overridden' do
+      let(:values) do
+        HelmTemplate.with_defaults(%(
+          global:
+            psql:
+              password:
+                secret: global-postgresql-password
+                key: global-password
+          gitlab:
+            webservice:
+              psql:
+                host: psql.other
+        ))
+      end
+
+      it 'password is inherited, if not specified' do
+        t = HelmTemplate.new(values)
+        expect(t.exit_code).to eq(0)
+        # sidekiq gets "global"
+        expect(t.dig('ConfigMap/test-sidekiq','data','database.yml.erb')).to include('host: "psql.example.com"')
+        sidekiq_secret_mounts =  t.projected_volume_sources('Deployment/test-sidekiq-all-in-1-v2','sidekiq-secrets').select { |item|
+          item['secret']['name'] == 'global-postgresql-password' && item['secret']['items'][0]['key'] == 'global-password'
+        }
+        expect(sidekiq_secret_mounts.length).to eq(2)
+        # webservice gets "other", with non-defaults
+        expect(t.dig('ConfigMap/test-webservice','data','database.yml.erb')).to include('host: "psql.other"')
+        webservice_secret_mounts =  t.projected_volume_sources('Deployment/test-webservice-default','webservice-secrets').select { |item|
+          item['secret']['name'] == 'global-postgresql-password' && item['secret']['items'][0]['key'] == 'global-password'
+        }
+        expect(webservice_secret_mounts.length).to eq(2)
+      end
+    end
+
+    describe 'when load_balancing is used' do
+      context 'load_balancing is configured globally, not by Webservice' do
+        let(:values) do
+          HelmTemplate.with_defaults(%(
+            global:
+              psql:
+                host: global.primary
+                load_balancing:
+                  hosts:
+                  - global.secondary-1
+                  - global.secondary-2
+            gitlab:
+              webservice:
+                psql:
+                  host: psql.other
+          ))
+        end
+
+        it 'load_balancing is not inherited by Webservice, but used by Sidekiq' do
+          t = HelmTemplate.new(values)
+          expect(t.exit_code).to eq(0)
+          # sidekiq gets "global"
+          expect(t.dig('ConfigMap/test-sidekiq','data','database.yml.erb')).to include('host: "global.primary"')
+          expect(t.dig('ConfigMap/test-sidekiq','data','database.yml.erb')).to include('load_balancing:')
+          expect(t.dig('ConfigMap/test-sidekiq','data','database.yml.erb')).to include('hosts:')
+          expect(t.dig('ConfigMap/test-sidekiq','data','database.yml.erb')).to include('- global.secondary-1')
+          # webservice gets "other", with non-defaults
+          expect(t.dig('ConfigMap/test-webservice','data','database.yml.erb')).to include('host: "psql.other"')
+          expect(t.dig('ConfigMap/test-webservice','data','database.yml.erb')).not_to include("load_balancing:")
+        end
+      end
+
+      context 'load_balancing is configured globally, and for Webservice' do
+        let(:values) do
+          HelmTemplate.with_defaults(%(
+            global:
+              psql:
+                host: global.primary
+                load_balancing:
+                  hosts:
+                  - global.secondary-1
+            gitlab:
+              webservice:
+                psql:
+                  host: webservice.primary
+                  load_balancing:
+                    hosts:
+                    - webservice.secondary-1
+          ))
+        end
+
+        it 'separate load_balancing is used by Webservice and Sidekiq' do
+          t = HelmTemplate.new(values)
+          expect(t.exit_code).to eq(0)
+          # sidekiq gets "global"
+          expect(t.dig('ConfigMap/test-sidekiq','data','database.yml.erb')).to include('host: "global.primary"')
+          expect(t.dig('ConfigMap/test-sidekiq','data','database.yml.erb')).to include('load_balancing:')
+          expect(t.dig('ConfigMap/test-sidekiq','data','database.yml.erb')).to include('hosts:')
+          expect(t.dig('ConfigMap/test-sidekiq','data','database.yml.erb')).to include('- global.secondary-1')
+          # webservice gets "other", with non-defaults
+          expect(t.dig('ConfigMap/test-webservice','data','database.yml.erb')).to include('host: "webservice.primary"')
+          expect(t.dig('ConfigMap/test-webservice','data','database.yml.erb')).to include('load_balancing:')
+          expect(t.dig('ConfigMap/test-webservice','data','database.yml.erb')).to include('hosts:')
+          expect(t.dig('ConfigMap/test-webservice','data','database.yml.erb')).to include('- webservice.secondary-1')
+        end
+      end
+
+      context 'load_balancing is configured only for Webservice' do
+        let(:values) do
+          # merging in this order, so the local overrides win.
+          HelmTemplate.with_defaults(%(
+            gitlab:
+              webservice:
+                psql:
+                  host: webservice.primary
+                  load_balancing:
+                    hosts:
+                    - webservice.secondary-1
+          ))
+        end
+
+        it 'load_balancing is only used by Webservice' do
+          t = HelmTemplate.new(values)
+          expect(t.exit_code).to eq(0)
+          # sidekiq gets "global"
+          expect(t.dig('ConfigMap/test-sidekiq','data','database.yml.erb')).to include('host: "psql.example.com"')
+          expect(t.dig('ConfigMap/test-sidekiq','data','database.yml.erb')).not_to include('load_balancing:')
+          # webservice gets "other", with non-defaults
+          expect(t.dig('ConfigMap/test-webservice','data','database.yml.erb')).to include('host: "webservice.primary"')
+          expect(t.dig('ConfigMap/test-webservice','data','database.yml.erb')).to include('load_balancing:')
+          expect(t.dig('ConfigMap/test-webservice','data','database.yml.erb')).to include('hosts:')
+          expect(t.dig('ConfigMap/test-webservice','data','database.yml.erb')).to include('- webservice.secondary-1')
+        end
+      end
+    end
+  end
+
+  describe 'PostgreSQL SSL files' do
+    let(:values) do
+      HelmTemplate.with_defaults(%(
+        global:
+          psql:
+            ssl:
+              secret: psql-ssl
+              serverCA: server-ca.pem
+              clientCertificate: client-certificate.pem
+              clientKey: client-key.pem
+          geo:
+            enabled: true
+            role: secondary
+            psql:
+              host: geo.db.example.com
+              password:
+                secret: geo
+                key: postgresql-password
+              ssl:
+                secret: geo-psql-ssl
+                serverCA: server-ca.pem
+                clientCertificate: client-certificate.pem
+                clientKey: client-key.pem
+      ))
+    end
+
+    let(:template) { HelmTemplate.new(values) }
+
+    let(:migrations_job) do
+      template.resources_by_kind('Job').keys.find do |key|
+        key.start_with?('Job/test-migrations-') && !key.start_with?('Job/test-migrations-bbm-')
+      end
+    end
+
+    # database.yml points to the SSL files in the secrets volume mounted at /etc/gitlab.
+    {
+      'webservice' => ['Deployment/test-webservice-default', 'webservice-secrets'],
+      'sidekiq' => ['Deployment/test-sidekiq-all-in-1-v2', 'sidekiq-secrets'],
+      'toolbox' => ['Deployment/test-toolbox', 'toolbox-secrets'],
+      'migrations' => [nil, 'migrations-secrets'],
+      'geo-logcursor' => ['Deployment/test-geo-logcursor', 'logcursor-secrets']
+    }.each do |chart, (item, volume)|
+      it "projects the SSL files that #{chart} reads into #{volume}" do
+        expect(template.exit_code).to eq(0), "Unexpected error code #{template.exit_code} -- #{template.stderr}"
+
+        ssl_paths = database_yml(template, chart).scan(%r{ssl(?:rootcert|cert|key): '/etc/gitlab/([^']+)'}).flatten.uniq
+        expect(ssl_paths).to contain_exactly(
+          'postgres/ssl/server-ca.pem', 'postgres/ssl/client-certificate.pem', 'postgres/ssl/client-key.pem',
+          'postgres/ssl/geo-server-ca.pem', 'postgres/ssl/geo-client-certificate.pem', 'postgres/ssl/geo-client-key.pem'
+        )
+        expect(template.projected_item_paths(item || migrations_job, volume)).to include(*ssl_paths)
+      end
+    end
+  end
+end

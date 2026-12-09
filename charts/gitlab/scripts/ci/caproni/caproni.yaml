@@ -1,0 +1,114 @@
+# CI review environment deployed through Caproni by scripts/ci/caproni_deploy.sh.
+version: 2
+
+cluster:
+  driver: k3d
+  name:
+    # Fixed name, so the cleanup step can delete the cluster by name.
+    strategy: static
+  network:
+    # Same nip.io hosts as the k3d jobs. Caproni only uses these for /etc/hosts and
+    # warnings, which don't apply in CI.
+    hostname: gitlab-${HOST_SUFFIX}.${KUBE_INGRESS_BASE_DOMAIN}
+    additional_hostnames:
+      - registry-${HOST_SUFFIX}.${KUBE_INGRESS_BASE_DOMAIN}
+  k3d:
+    servers: 1
+    agents: 0
+    image: ${DOCKERHUB_PREFIX}/${K3D_K8S_IMAGE}
+    port_mappings:
+      # gitlab-shell SSH. Caproni adds 80 and 443.
+      - "22:22@loadbalancer"
+    k3s:
+      disable:
+        # The chart's bundled Envoy Gateway needs ports 80 and 443.
+        - traefik
+        # The chart provides the Gateway API CRDs.
+        - gateway-api-crd
+    # No --api-port, unlike k3d_create: k3d takes the API host from DOCKER_HOST.
+    extra_args:
+      - "--wait"
+      - "--timeout"
+      - "120s"
+
+deployers:
+  # The operator gitlab-dev-stack's PostgreSQL clusters need.
+  cloudnative-pg:
+    type: helm
+    helm:
+      namespace: cnpg-system
+      wait: true
+      release:
+        name: cloudnative-pg
+        chart: oci://ghcr.io/cloudnative-pg/charts/cloudnative-pg:0.29.1
+      dynamic_overrides:
+        - type: inline
+          value_map:
+            crds.create: true
+
+  gitlab-dev-stack:
+    type: helm
+    needs: [cloudnative-pg]
+    helm:
+      # Same namespace as the gitlab release, so the chart finds the *-conn Secrets.
+      namespace: ${KUBE_NAMESPACE}
+      wait: true
+      timeout: 10m
+      values_file: ./values-gitlab-dev-stack.yaml
+      release:
+        name: gitlab-dev-stack
+        # release.version doesn't apply to OCI charts, so the version is in the URI.
+        chart: oci://registry.gitlab.com/gitlab-org/cloud-native/charts/gitlab-dev-stack/gitlab-dev-stack:1.9.0
+      # Same PostgreSQL as the k3d path (lib/cloudnativepg.sh): the CNPG_POSTGRESQL_TAG image
+      # and GitLab's connection and memory settings. Inline, because Caproni expands variables
+      # only in this file. Lists aren't merged, so the rest is copied from gitlab-dev-stack 1.9.0.
+      dynamic_overrides:
+        - type: inline
+          value_map:
+            postgres.clusters:
+              - name: gitlab
+                image: ghcr.io/cloudnative-pg/postgresql:${CNPG_POSTGRESQL_TAG}
+                instances: 1
+                storage:
+                  size: 5Gi
+                parameters:
+                  wal_sender_timeout: 60s
+                  wal_receiver_timeout: 60s
+                  max_connections: "200"
+                  shared_buffers: 256MB
+                extraRoles:
+                  - name: siphon
+                    replication: true
+                  - name: siphon_replicator
+                    replication: true
+                  - name: siphon_snapshot
+                databases:
+                  - name: gitlabhq_production
+                    owner: gitlab-dev-stack
+                    extensions:
+                      - pg_trgm
+                      - btree_gist
+                      - amcheck
+                      - pg_stat_statements
+              - name: registry
+                image: ghcr.io/cloudnative-pg/postgresql:${CNPG_POSTGRESQL_TAG}
+                instances: 1
+                storage:
+                  size: 5Gi
+                databases:
+                  - name: registry
+                    owner: gitlab-dev-stack
+
+  gitlab:
+    type: helm
+    needs: [gitlab-dev-stack]
+    helm:
+      namespace: ${KUBE_NAMESPACE}
+      # Same as `helm upgrade --wait --timeout 900s` in deploy().
+      wait: true
+      timeout: 15m
+      # values_file is per job: caproni_write_local_config writes it to caproni.local.yaml.
+      release:
+        name: ${GITLAB_RELEASE_NAME}
+        # Absolute: Caproni passes it to helm without resolving it against this file.
+        chart: ${CI_PROJECT_DIR}

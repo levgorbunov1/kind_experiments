@@ -1,0 +1,30 @@
+---
+stage: Developer Experience
+group: Application Lifecycle
+info: To determine the technical writer assigned to the Stage/Group associated with this page, see <https://handbook.gitlab.com/handbook/marketing/product-and-technical-marketing/technical-writing/#assignments>
+title: Configure the GitLab chart with UBI-based images
+---
+
+GitLab offers [Red Hat UBI](https://www.redhat.com/en/blog/introducing-red-hat-universal-base-image)
+versions of its images, allowing you to replace standard images with UBI-based
+images. These images use the same tag as standard images with `-ubi` extension.
+
+> [!note]
+> The UBI-based images prior to GitLab 17.3 use the `-ubi8` extension.
+
+The GitLab chart uses third-party images that are not based on UBI. These images
+are mostly offer external services to GitLab, such as Redis, PostgreSQL, and so on.
+If you wish to deploy a GitLab instance that purely based on UBI you must
+disable the internal services, and use external deployments or services.
+
+The services must be disabled are:
+
+- Envoy Gateway (Gateway API provider)
+- CertManager (Let's Encrypt integration)
+- Prometheus
+- GitLab Runner
+
+## Sample values
+
+We provide an example for GitLab chart values in [`examples/ubi/values.yaml`](https://gitlab.com/gitlab-org/charts/gitlab/-/blob/master/examples/ubi/values.yaml)
+which can help you to build a pure UBI GitLab deployment.

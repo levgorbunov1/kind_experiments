@@ -1,0 +1,622 @@
+require 'spec_helper'
+require 'helm_template_helper'
+require 'yaml'
+require 'hash_deep_merge'
+require 'runtime_template_helper'
+
+describe 'global configuration' do
+  let(:default_values) do
+    HelmTemplate.with_defaults(%(
+      global: {}
+    ))
+  end
+
+  context 'required settings' do
+    it 'successfully creates a helm release' do
+      t = HelmTemplate.new(default_values)
+      expect(t.exit_code).to eq(0), "Unexpected error code #{t.exit_code} -- #{t.stderr}"
+    end
+  end
+
+  context 'default settings' do
+    it 'fails to create a helm release' do
+      t = HelmTemplate.new({})
+      expect(t.exit_code).to eq(256), "Unexpected error code #{t.exit_code} -- #{t.stderr}"
+    end
+  end
+
+  describe 'global serviceaccount token automount' do
+    let(:gitaly_stateful_set) { 'StatefulSet/test-gitaly' }
+
+    context 'global enabled, local unset' do
+      let(:global_service_account) do
+        default_values.deep_merge(YAML.safe_load(%(
+          global:
+            serviceAccount:
+              enabled: true
+              automountServiceAccountToken: true
+          gitlab:
+            gitaly:
+              serviceAccount: {}
+        )))
+      end
+
+      it 'serviceaccount token for gitaly' do
+        t = HelmTemplate.new(global_service_account)
+        expect(t.exit_code).to eq(0), "Unexpected error code #{t.exit_code} -- #{t.stderr}"
+        gitaly_set = t.resources_by_kind('StatefulSet').select { |key| key == gitaly_stateful_set }
+
+        expect(gitaly_set[gitaly_stateful_set]['spec']['template']['spec']['automountServiceAccountToken']).to eq(true)
+      end
+    end
+
+    context 'global enabled, local disabled' do
+      let(:global_service_account) do
+        default_values.deep_merge(YAML.safe_load(%(
+          global:
+            serviceAccount:
+              enabled: true
+              automountServiceAccountToken: true
+          gitlab:
+            gitaly:
+              serviceAccount:
+                automountServiceAccountToken: false
+        )))
+      end
+
+      it 'serviceaccount token for gitaly' do
+        t = HelmTemplate.new(global_service_account)
+        expect(t.exit_code).to eq(0), "Unexpected error code #{t.exit_code} -- #{t.stderr}"
+        gitaly_set = t.resources_by_kind('StatefulSet').select { |key| key == gitaly_stateful_set }
+
+        expect(gitaly_set[gitaly_stateful_set]['spec']['template']['spec']['automountServiceAccountToken']).to eq(false)
+      end
+    end
+
+    context 'global enabled, local enabled' do
+      let(:global_service_account) do
+        default_values.deep_merge(YAML.safe_load(%(
+          global:
+            serviceAccount:
+              enabled: true
+              automountServiceAccountToken: true
+          gitlab:
+            gitaly:
+              serviceAccount:
+                automountServiceAccountToken: true
+        )))
+      end
+
+      it 'serviceaccount token for gitaly' do
+        t = HelmTemplate.new(global_service_account)
+        expect(t.exit_code).to eq(0), "Unexpected error code #{t.exit_code} -- #{t.stderr}"
+        gitaly_set = t.resources_by_kind('StatefulSet').select { |key| key == gitaly_stateful_set }
+
+        expect(gitaly_set[gitaly_stateful_set]['spec']['template']['spec']['automountServiceAccountToken']).to eq(true)
+      end
+    end
+
+    context 'global disabled, local enabled' do
+      let(:global_service_account) do
+        default_values.deep_merge(YAML.safe_load(%(
+          global:
+            serviceAccount:
+              enabled: true
+              automountServiceAccountToken: false
+          gitlab:
+            gitaly:
+              serviceAccount:
+                automountServiceAccountToken: true
+        )))
+      end
+
+      it 'serviceaccount token for gitaly' do
+        t = HelmTemplate.new(global_service_account)
+        expect(t.exit_code).to eq(0), "Unexpected error code #{t.exit_code} -- #{t.stderr}"
+        gitaly_set = t.resources_by_kind('StatefulSet').select { |key| key == gitaly_stateful_set }
+
+        expect(gitaly_set[gitaly_stateful_set]['spec']['template']['spec']['automountServiceAccountToken']).to eq(true)
+      end
+    end
+  end
+
+  describe 'global serviceaccount annotations' do
+    # Values path of each chart that owns a ServiceAccount => rendered ServiceAccount
+    let(:service_accounts) do
+      {
+        %w[gitlab geo-logcursor] => 'ServiceAccount/test-geo-logcursor',
+        %w[gitlab gitaly] => 'ServiceAccount/test-gitaly',
+        %w[gitlab gitlab-exporter] => 'ServiceAccount/test-gitlab-exporter',
+        %w[gitlab gitlab-pages] => 'ServiceAccount/test-gitlab-pages',
+        %w[gitlab gitlab-shell] => 'ServiceAccount/test-gitlab-shell',
+        %w[gitlab kas] => 'ServiceAccount/test-kas',
+        %w[gitlab mailroom] => 'ServiceAccount/test-mailroom',
+        %w[gitlab migrations] => 'ServiceAccount/test-migrations',
+        %w[gitlab praefect] => 'ServiceAccount/test-praefect',
+        %w[gitlab sidekiq] => 'ServiceAccount/test-sidekiq',
+        %w[gitlab toolbox] => 'ServiceAccount/test-toolbox',
+        %w[gitlab webservice] => 'ServiceAccount/test-webservice',
+        %w[registry] => 'ServiceAccount/test-registry'
+      }
+    end
+
+    let(:all_components) do
+      default_values.deep_merge(YAML.safe_load(%(
+        global:
+          serviceAccount:
+            enabled: true
+            create: true
+          pages:
+            enabled: true
+          praefect:
+            enabled: true
+          geo:
+            enabled: true
+            role: secondary
+            psql:
+              host: geo.example.com
+              password:
+                secret: geo
+                key: pw
+          appConfig:
+            incomingEmail:
+              enabled: true
+              address: incoming+%{key}@example.com
+              password:
+                secret: mail
+              deliveryMethod: sidekiq
+        gitlab:
+          mailroom:
+            enabled: true
+      )))
+    end
+
+    let(:global_annotations) do
+      YAML.safe_load(%(
+        global:
+          serviceAccount:
+            annotations:
+              example.com/role: global
+      ))
+    end
+
+    # Gives each chart its own annotation, named after the chart
+    let(:local_annotations) { annotations_for(service_accounts.keys) { |path| { 'example.com/role' => path.last } } }
+
+    # Sets serviceAccount.annotations, built by the block, on each chart in paths
+    def annotations_for(paths)
+      paths.each_with_object({}) do |path, values|
+        chart_values = { 'serviceAccount' => { 'annotations' => yield(path) } }
+        values.deep_merge!(path.reverse.inject(chart_values) { |acc, key| { key => acc } })
+      end
+    end
+
+    def rendered_annotations(values)
+      t = HelmTemplate.new(values)
+      expect(t.exit_code).to eq(0), "Unexpected error code #{t.exit_code} -- #{t.stderr}"
+
+      service_accounts.values.to_h { |sa| [sa, t.dig(sa, 'metadata', 'annotations')] }
+    end
+
+    context 'global and local annotations set' do
+      it 'uses the local annotations' do
+        annotations = rendered_annotations(all_components.deep_merge(global_annotations).deep_merge(local_annotations))
+
+        service_accounts.each do |path, sa|
+          expect(annotations[sa]).to eq('example.com/role' => path.last), "#{sa}: #{annotations[sa].inspect}"
+        end
+      end
+    end
+
+    context 'global annotations set, local unset' do
+      it 'falls back to the global annotations' do
+        annotations = rendered_annotations(all_components.deep_merge(global_annotations))
+
+        service_accounts.each_value do |sa|
+          expect(annotations[sa]).to eq('example.com/role' => 'global'), "#{sa}: #{annotations[sa].inspect}"
+        end
+      end
+    end
+
+    context 'global annotations unset, local set' do
+      it 'uses the local annotations' do
+        annotations = rendered_annotations(all_components.deep_merge(local_annotations))
+
+        service_accounts.each do |path, sa|
+          expect(annotations[sa]).to eq('example.com/role' => path.last), "#{sa}: #{annotations[sa].inspect}"
+        end
+      end
+    end
+
+    context 'global and local annotations unset' do
+      it 'renders no annotations' do
+        annotations = rendered_annotations(all_components)
+
+        service_accounts.each_value do |sa|
+          expect(annotations[sa]).to be_nil, "#{sa}: #{annotations[sa].inspect}"
+        end
+      end
+    end
+
+    context 'global and local annotations set with different keys' do
+      it 'replaces the global annotations instead of merging them' do
+        local_keys = annotations_for(service_accounts.keys) { |path| { 'example.com/local' => path.last } }
+        annotations = rendered_annotations(all_components.deep_merge(global_annotations).deep_merge(local_keys))
+
+        service_accounts.each do |path, sa|
+          expect(annotations[sa]).to eq('example.com/local' => path.last), "#{sa}: #{annotations[sa].inspect}"
+        end
+      end
+    end
+
+    context 'global annotations set, only one chart sets local annotations' do
+      it 'uses the local annotations for that chart and the global annotations for the others' do
+        gitaly_only = annotations_for([%w[gitlab gitaly]]) { { 'example.com/role' => 'gitaly' } }
+        annotations = rendered_annotations(all_components.deep_merge(global_annotations).deep_merge(gitaly_only))
+
+        service_accounts.each_value do |sa|
+          expected = sa == 'ServiceAccount/test-gitaly' ? 'gitaly' : 'global'
+          expect(annotations[sa]).to eq('example.com/role' => expected), "#{sa}: #{annotations[sa].inspect}"
+        end
+      end
+    end
+
+    context 'global annotations set, local annotations null' do
+      it 'falls back to the global annotations' do
+        local_null = annotations_for(service_accounts.keys) { nil }
+        annotations = rendered_annotations(all_components.deep_merge(global_annotations).deep_merge(local_null))
+
+        service_accounts.each_value do |sa|
+          expect(annotations[sa]).to eq('example.com/role' => 'global'), "#{sa}: #{annotations[sa].inspect}"
+        end
+      end
+    end
+  end
+
+  describe 'NGINX global serviceaccount token automount' do
+    let(:nginx_sa) { 'ServiceAccount/test-nginx-ingress' }
+    let(:nginx_backend_sa) { 'ServiceAccount/test-nginx-ingress-backend' }
+
+    context 'global enabled, local unset' do
+      let(:nginx_service_account) do
+        default_values.deep_merge(YAML.safe_load(%(
+          global:
+            serviceAccount:
+              enabled: true
+              automountServiceAccountToken: true
+          nginx-ingress:
+            enabled: true
+            serviceAccount: {}
+            defaultBackend:
+              enabled: true
+              serviceAccount: {}
+        )))
+      end
+
+      it 'serviceaccount token for nginx-ingress' do
+        t = HelmTemplate.new(nginx_service_account)
+        expect(t.exit_code).to eq(0), "Unexpected error code #{t.exit_code} -- #{t.stderr}"
+        nginx_item = t.resources_by_kind('ServiceAccount').select { |key| key == nginx_sa }
+        expect(nginx_item[nginx_sa]['automountServiceAccountToken']).to eq(true)
+
+        nginx_item = t.resources_by_kind('ServiceAccount').select { |key| key == nginx_backend_sa }
+        expect(nginx_item[nginx_backend_sa]['automountServiceAccountToken']).to eq(true)
+      end
+    end
+
+    context 'global enabled, local disabled' do
+      let(:nginx_service_account) do
+        default_values.deep_merge(YAML.safe_load(%(
+          global:
+            serviceAccount:
+              enabled: true
+              automountServiceAccountToken: true
+          nginx-ingress:
+            enabled: true
+            serviceAccount:
+              automountServiceAccountToken: false
+            defaultBackend:
+              enabled: true
+              serviceAccount:
+                automountServiceAccountToken: false
+        )))
+      end
+
+      it 'serviceaccount token for nginx-ingress' do
+        t = HelmTemplate.new(nginx_service_account)
+        expect(t.exit_code).to eq(0), "Unexpected error code #{t.exit_code} -- #{t.stderr}"
+        nginx_item = t.resources_by_kind('ServiceAccount').select { |key| key == nginx_sa }
+        expect(nginx_item[nginx_sa]['automountServiceAccountToken']).to eq(false)
+
+        nginx_item = t.resources_by_kind('ServiceAccount').select { |key| key == nginx_backend_sa }
+        expect(nginx_item[nginx_backend_sa]['automountServiceAccountToken']).to eq(false)
+      end
+    end
+
+    context 'global disable, local enabled' do
+      let(:nginx_service_account) do
+        default_values.deep_merge(YAML.safe_load(%(
+          global:
+            serviceAccount:
+              enabled: true
+              automountServiceAccountToken: false
+          nginx-ingress:
+            enabled: true
+            serviceAccount:
+              automountServiceAccountToken: true
+            defaultBackend:
+              enabled: true
+              serviceAccount:
+                automountServiceAccountToken: true
+        )))
+      end
+
+      it 'serviceaccount token for nginx-ingress' do
+        t = HelmTemplate.new(nginx_service_account)
+        expect(t.exit_code).to eq(0), "Unexpected error code #{t.exit_code} -- #{t.stderr}"
+        nginx_item = t.resources_by_kind('ServiceAccount').select { |key| key == nginx_sa }
+        expect(nginx_item[nginx_sa]['automountServiceAccountToken']).to eq(true)
+
+        nginx_item = t.resources_by_kind('ServiceAccount').select { |key| key == nginx_backend_sa }
+        expect(nginx_item[nginx_backend_sa]['automountServiceAccountToken']).to eq(true)
+      end
+    end
+  end
+
+  describe 'registry and geo sync enabled' do
+    let(:registry_notifications) do
+      default_values.deep_merge(YAML.safe_load(%(
+        global:
+          geo:
+            enabled: true
+            role: primary
+            registry:
+              replication:
+                enabled: true
+                primaryApiUrl: 'http://registry.foobar.com'
+          psql:
+            host: geo-1.db.example.com
+            port: 5432
+            password:
+              secret: geo
+              key: postgresql-password
+      )))
+    end
+
+    it 'configures the notification endpoint' do
+      t = HelmTemplate.new(registry_notifications)
+      expect(t.exit_code).to eq(0), "Unexpected error code #{t.exit_code} -- #{t.stderr}"
+      expect(t.find_projected_secret('Deployment/test-sidekiq-all-in-1-v2', 'sidekiq-secrets', 'test-registry-notification')).to be true
+      expect(t.find_projected_secret('Deployment/test-webservice-default', 'webservice-secrets', 'test-registry-notification')).to be true
+      expect(t.find_projected_secret('Deployment/test-toolbox', 'toolbox-secrets', 'test-registry-notification')).to be true
+      gitlab_config = t.dig('ConfigMap/test-sidekiq', 'data', 'gitlab.yml.erb')
+      expect(gitlab_config).to include('notification_secret')
+
+      config = t.dig('ConfigMap/test-registry', 'data', 'config.yml.tpl')
+      config_yaml = RuntimeTemplate.registry_config(config)
+
+      # With geo enabled && syncing of the registry enabled, we insert this notifier
+      expect(config_yaml['notifications']['endpoints'].count { |item| item['name'] == 'geo_event' }).to eq(1)
+    end
+  end
+
+  describe 'registry and geo sync enabled with other notifiers' do
+    let(:registry_notifications) do
+      default_values.deep_merge(YAML.safe_load(%(
+        global:
+          geo:
+            enabled: true
+            role: primary
+            registry:
+              replication:
+                enabled: true
+                primaryApiUrl: 'http://registry.foobar.com'
+          psql:
+            host: geo-1.db.example.com
+            port: 5432
+            password:
+              secret: geo
+              key: postgresql-password
+          registry:
+            notifications:
+              endpoints:
+                - name: FooListener
+                  url: https://foolistener.com/event
+                  timeout: 500ms
+                  threshold: 10
+                  maxretries: 5
+                  backoff: 1s
+                  headers:
+                    FooBar: ['1', '2']
+                    Authorization:
+                      secret: gitlab-registry-authorization-header
+                    SpecificPassword:
+                      secret: gitlab-registry-specific-password
+                      key: password
+      )))
+    end
+
+    it 'all notifications are included' do
+      t = HelmTemplate.new(registry_notifications)
+      expect(t.exit_code).to eq(0), "Unexpected error code #{t.exit_code} -- #{t.stderr}"
+
+      # The below is ugly, both code wise, as well as informing the user testing WHAT is wrong...
+      config = t.dig('ConfigMap/test-registry', 'data', 'config.yml.tpl')
+      config_yaml = RuntimeTemplate.registry_config(config)
+
+      # Testing that we don't accidentally blow away a customization
+      expect(config_yaml['notifications']['endpoints'].count { |item| item['name'] == 'FooListener' }).to eq(1)
+
+      # With geo enabled && syncing of the registry enabled, we insert this notifier
+      expect(config_yaml['notifications']['endpoints'].count { |item| item['name'] == 'geo_event' }).to eq(1)
+    end
+  end
+
+  describe 'global.shell.port: SSH is to be use on an alternate port' do
+    let(:shell_values) do
+      default_values.deep_merge(YAML.safe_load(%(
+        global:
+          shell:
+            port: 9999
+      )))
+    end
+
+    # We need to look for any ConfigMap that has `gitlab.yml.erb` and ensure it contains the necessary strings
+    it 'configures all appropriate gitlab.yml entries' do
+      t = HelmTemplate.new(shell_values)
+      expect(t.exit_code).to eq(0), "Unexpected error code #{t.exit_code} -- #{t.stderr}"
+
+      # We need to look at any configmap that has `gitlab.yml.erb`
+      configmaps = t.resources_by_kind('ConfigMap').filter { |cm, content| content['data']&.has_key? 'gitlab.yml.erb' }
+      # We can ignore `migrations`, as this does not handle API responses for URLs of any kind.
+      configmaps = configmaps.reject! { |cm, content| cm.eql? 'ConfigMap/test-migrations' }
+      configmaps.each do |cm, content|
+        expect(content['data']['gitlab.yml.erb']).to include("ssh_port: 9999"), "Expected #{cm}'s 'gitlab.yml.erb' to contain 'ssh_port: 9999'"
+      end
+    end
+  end
+
+  describe 'global.image.tagSuffix: add a string to the end of all image tags' do
+    let(:shell_values) do
+      default_values.deep_merge(YAML.safe_load(%(
+        installCertmanager: false
+        global:
+          image:
+            tagSuffix: -fips
+          gitlabBase:
+            image:
+              tag: fixed-version
+          certificates:
+            image:
+              tag: fixed-version
+          kubectl:
+            image:
+              tag: fixed-version
+          praefect:
+            enabled: true
+          pages:
+            enabled: true
+          ingress:
+            configureCertmanager: false
+          job:
+            nameSuffixOverride: '1'
+        nginx-ingress:
+          controller:
+            image:
+              tag: fixed-version
+      )))
+    end
+
+    let(:ignored_deployments) do
+      [
+        'Deployment/envoy-gateway',
+        'Deployment/test-gitlab-runner',
+        'Deployment/test-prometheus-server'
+      ]
+    end
+
+    let(:ignored_jobs) do
+      [
+        'Job/test-shared-secrets-1',
+        'Job/test-gitlab-upgrade-check',
+        'Job/test-envoy-gateway-certgen'
+      ]
+    end
+
+    it 'adds the provided suffix to all image tags' do
+      t = HelmTemplate.new(shell_values)
+      expect(t.exit_code).to eq(0), "Unexpected error code #{t.exit_code} -- #{t.stderr}"
+
+      objects = t.resources_by_kind('Deployment').reject { |key, _| ignored_deployments.include? key }
+      # shared secrets jobs come out as test-shared-secrets-1-xxx, need to .match those
+      objects.merge! t.resources_by_kind('Job').reject { |key, _| ignored_jobs.any? { |ij| key.match(ij) } }
+      objects.merge! t.resources_by_kind('DaemonSet')
+
+      objects.each do |o, content|
+        content['spec']['template']['spec']['containers'].each do |c|
+          # we are currently only using sha256 digests, but this match
+          # will need to be more flexible in the future
+          expect(c['image']).to match('-fips(@sha256:[a-fA-F0-9]{64})?$'), "Expected #{o}'s 'containers' image tags to have suffix '-fips'. Container is #{c}"
+          expect(c['image']).not_to end_with("-fips-fips"), "Unexpected double suffix in #{o}'s 'container' images."
+        end
+
+        next unless content['spec']['template']['spec'].key?('initContainers')
+
+        content['spec']['template']['spec']['initContainers'].each do |ic|
+          # we are currently only using sha256 digests, but this match
+          # will need to be more flexible in the future
+          expect(ic['image']).to match('-fips\b(@sha256:[a-fA-F0-9]{64})?$'), "Expected #{o}'s 'initContainers' image tags to have suffix '-fips'. initContainer is #{ic}"
+          expect(ic['image'].strip).not_to end_with("-fips-fips"), "Unexpected double suffix in #{o}'s 'initContainer' images."
+        end
+      end
+    end
+  end
+
+  describe 'global.time_zone: set timezone for each GitLab pod' do
+    let(:tz_values) do
+      default_values.deep_merge(YAML.safe_load(%(
+        installCertmanager: false
+        global:
+          time_zone: "America/Chicago"
+          praefect:
+            enabled: true
+          pages:
+            enabled: true
+          ingress:
+            configureCertmanager: false
+          job:
+            nameSuffixOverride: '1'
+      )))
+    end
+
+    let(:ignored_deployments) do
+      [
+        'Deployment/test-gitlab-runner',
+        'Deployment/test-prometheus-server',
+        'Deployment/test-certmanager',
+        'Deployment/test-certmanager-cainjector',
+        'Deployment/test-certmanager-webhook'
+      ]
+    end
+
+    let(:ignored_jobs) do
+      [
+        'Job/test-shared-secrets-1',
+        'Job/test-gitlab-upgrade-check',
+        'Job/test-cert-manager-startupapicheck'
+      ]
+    end
+
+    it 'sets the provided timezone on all pods' do
+      t = HelmTemplate.new(tz_values)
+      expect(t.exit_code).to eq(0), "Unexpected error code #{t.exit_code} -- #{t.stderr}"
+
+      objects = t.resources_by_kind('Deployment').reject { |key, _| ignored_deployments.include? key }
+      # shared secrets jobs come out as test-shared-secrets-1-xxx, need to .match those
+      objects.merge! t.resources_by_kind('Job').reject { |key, _| ignored_jobs.any? { |ij| key.match(ij) } }
+      objects.merge! t.resources_by_kind('DaemonSet')
+
+      objects.each do |o, content|
+        content['spec']['template']['spec']['containers'].each do |c|
+          c['env'].each do |tz|
+            if tz['name'] == 'TZ'
+              expect(tz['value']).to match('America/Chicago'), "Expected #{o}'s 'containers' have the env variable 'TZ' set to 'America/Chicago'. Container is #{c}"
+              break
+            end
+          end
+        end
+
+        next unless content['spec']['template']['spec'].key?('initContainers')
+
+        content['spec']['template']['spec']['initContainers'].each do |ic|
+          ic['env'].each do |tz|
+            if tz['name'] == 'TZ'
+              expect(tz['value']).to match('America/Chicago'), "Expected #{o}'s 'containers' have the env variable 'TZ' set to 'America/Chicago'. Container is #{ic}"
+              break
+            end
+          end
+        end
+      end
+    end
+  end
+end

@@ -1,0 +1,107 @@
+# Connects the chart to gitlab-dev-stack, in place of the k3d path's external-*
+# values. It merges last, so set only that wiring here: anything else overrides
+# the shared CI values.
+
+global:
+  psql:
+    host: gitlab-dev-stack-gitlab-rw
+    username: gitlab-dev-stack
+    database: gitlabhq_production
+    password:
+      useSecret: true
+      secret: gitlab-dev-stack-gitlab-gitlabhq-production-conn
+      key: PGPASSWORD
+
+  redis:
+    host: gitlab-dev-stack-valkey
+    port: 6379
+    auth:
+      enabled: true
+      secret: gitlab-dev-stack-valkey-conn
+      key: password
+
+  appConfig:
+    object_store:
+      enabled: true
+      proxy_download: true
+      connection:
+        secret: gitlab-dev-stack-garage-conn
+        key: connection
+    # gitlab-dev-stack bucket names, which differ from the k3d path (gitlab-lfs, not git-lfs).
+    lfs:
+      enabled: true
+      bucket: gitlab-lfs
+    artifacts:
+      enabled: true
+      bucket: gitlab-artifacts
+    uploads:
+      enabled: true
+      bucket: gitlab-uploads
+    packages:
+      enabled: true
+      bucket: gitlab-packages
+    dependencyProxy:
+      enabled: true
+      bucket: gitlab-dependency-proxy
+    externalDiffs:
+      enabled: true
+      bucket: gitlab-mr-diffs
+    terraformState:
+      enabled: true
+      bucket: gitlab-terraform-state
+    ciSecureFiles:
+      enabled: true
+      bucket: gitlab-ci-secure-files
+    agentPlanContent:
+      enabled: true
+      bucket: gitlab-agent-plan-content
+    ciCatalogBundles:
+      enabled: true
+      bucket: gitlab-ci-catalog-bundles
+    duoSessionCapsules:
+      enabled: true
+      bucket: gitlab-duo-session-capsules
+    backups:
+      bucket: gitlab-backups
+      tmpBucket: tmp
+
+postgresql:
+  install: false
+redis:
+  install: false
+
+gitlab:
+  toolbox:
+    backups:
+      objectStorage:
+        config:
+          # backup-utility copies this to ~/.s3cfg, so it needs the s3cmd INI key.
+          secret: gitlab-dev-stack-garage-conn
+          key: s3cmd
+      registry:
+        database:
+          backupUser: gitlab-dev-stack
+          restoreUser: gitlab-dev-stack
+          password:
+            secret: gitlab-dev-stack-registry-registry-conn
+            backupPasswordKey: PGPASSWORD
+            restorePasswordKey: PGPASSWORD
+
+registry:
+  storage:
+    secret: gitlab-dev-stack-garage-conn
+    key: registry_connection
+    redirect:
+      # Garage is only reachable in-cluster, so the registry must proxy blobs instead
+      # of redirecting clients to it.
+      disable: true
+  database:
+    enabled: true
+    host: gitlab-dev-stack-registry-rw
+    port: 5432
+    user: gitlab-dev-stack
+    name: registry
+    password:
+      secret: gitlab-dev-stack-registry-registry-conn
+      key: PGPASSWORD
+    sslmode: disable

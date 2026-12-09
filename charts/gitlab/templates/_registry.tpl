@@ -1,82 +1,78 @@
 {{/* ######### Registry related templates */}}
 
 {{/*
-Returns the Registry hostname.
-If the hostname is set in `global.hosts.registry.name`, that will be returned,
-otherwise the hostname will be assembed using `registry` as the prefix, and the `gitlab.assembleHost` function.
+Return the registry certificate secret name
 */}}
-{{- define "gitlab.registry.hostname" -}}
-{{-   $registryHost := pluck "host" (default (dict) .Values.registry) .Values.global.registry | first -}}
-{{-   coalesce $registryHost .Values.global.hosts.registry.name (include "gitlab.assembleHost"  (dict "name" "registry" "context" . )) -}}
+{{- define "gitlab.registry.certificate.secret" -}}
+{{- default (printf "%s-registry-secret" .Release.Name) .Values.global.registry.certificate.secret | quote -}}
 {{- end -}}
 
 {{/*
-Return the registry api hostname
-If the registry api host is provided, it will use that, otherwise it will fallback
-to the service name
+Return the registry TLS secret name
 */}}
-{{- define "gitlab.registry.api.host" -}}
-{{-   $localRegistry := default (dict) .Values.registry -}}
-{{-   $localRegistryApi :=  dig "api" (dict) $localRegistry -}}
-{{-   $globalRegistryApi := dig "registry" "api" (dict) .Values.global -}}
-{{-   if or $localRegistryApi.host $globalRegistryApi.host -}}
-{{-     coalesce $localRegistryApi.host $globalRegistryApi.host -}}
-{{-   else -}}
-{{-     $name := coalesce $localRegistryApi.serviceName $globalRegistryApi.serviceName .Values.global.hosts.registry.serviceName -}}
-{{-     $name = printf "%s-%s" .Release.Name $name | trunc 63 | trimSuffix "-" -}}
-{{-     include "gitlab.assembleServiceAddress" (dict "name" $name "context" .) -}}
-{{-   end -}}
+{{- define "gitlab.registry.tls.secret" -}}
+{{- coalesce .Values.tls.secretName .Values.global.registry.tls.secretName (printf "%s-registry-tls" .Release.Name) | quote -}}
 {{- end -}}
 
 {{/*
-Return the registry api port
-If the registry api port is provided, it will use that, otherwise it will fallback
-to the service default
+Return the registry's httpSecert secret name
 */}}
-{{- define "gitlab.registry.api.port" -}}
-{{-   $localRegistry := default (dict) .Values.registry -}}
-{{-   $localRegistryApi :=  dig "api" (dict) $localRegistry -}}
-{{-   $globalRegistryApi := dig "registry" "api" (dict) .Values.global -}}
-{{-   coalesce .Values.global.hosts.registry.servicePort $localRegistryApi.port $globalRegistryApi.port "5000" -}}
+{{- define "gitlab.registry.httpSecret.secret" -}}
+{{- default (printf "%s-registry-httpsecret" .Release.Name) .Values.global.registry.httpSecret.secret | quote -}}
 {{- end -}}
 
 {{/*
-Return the registry api protocol
-If the registry api protocol is provided, it will use that, otherwise it will fallback
-to the service default
+Return the registry's httpSecert secret key
 */}}
-{{- define "gitlab.registry.api.protocol" -}}
-{{-   $localRegistry := default (dict) .Values.registry -}}
-{{-   $localRegistryApi :=  dig "api" (dict) $localRegistry -}}
-{{-   $globalRegistryApi := dig "registry" "api" (dict) .Values.global -}}
-{{-   coalesce .Values.global.hosts.registry.protocol $localRegistryApi.protocol $globalRegistryApi.protocol "http" -}}
+{{- define "gitlab.registry.httpSecret.key" -}}
+{{- default "secret" .Values.global.registry.httpSecret.key | quote -}}
 {{- end -}}
-
 
 {{/*
-Return the registry api url
+Return the registry's notification secret name
 */}}
-{{- define "gitlab.registry.api.url" -}}
-{{-   $scheme := include "gitlab.registry.api.protocol" . -}}
-{{-   $host   := include "gitlab.registry.api.host" . -}}
-{{-   $port   := include "gitlab.registry.api.port" . -}}
-{{    printf "%s://%s:%s" $scheme $host $port }}
+{{- define "gitlab.registry.notificationSecret.secret" -}}
+{{- default (printf "%s-registry-notification" .Release.Name) .Values.global.registry.notificationSecret.secret | quote -}}
 {{- end -}}
 
-{{- define "gitlab.appConfig.registry.configuration" -}}
-{{-   $registryPort := pluck "port" (default (dict) .Values.registry) .Values.global.registry | first -}}
-{{-   $localRegistry := default (dict) .Values.registry -}}
-{{-   $localRegistryEnabled :=  dig "enabled" false $localRegistry -}}
-{{-   $globalRegistryEnabled := dig "registry" "enabled" false .Values.global -}}
-{{-   $registryTokenIssuer := pluck "tokenIssuer" (default (dict) .Values.registry) .Values.global.registry | first -}}
-registry:
-  enabled: {{ or (not (kindIs "bool" $localRegistryEnabled )) (not (kindIs "bool" $globalRegistryEnabled )) $localRegistryEnabled $globalRegistryEnabled }}
-  host: {{ template "gitlab.registry.hostname" . }}
-  {{- if $registryPort }}
-  port: {{ $registryPort }}
-  {{- end }}
-  api_url: {{ template "gitlab.registry.api.url" . }}
-  key: /etc/gitlab/registry/gitlab-registry.key
-  issuer: {{ default "gitlab-issuer" $registryTokenIssuer }}
-  notification_secret: <%= YAML.load_file("/etc/gitlab/registry/notificationSecret").flatten.first.to_s.to_json %>
-{{- end -}}{{/* "gitlab.appConfig.registry.configuration" */}}
+{{/*
+Return the registry's notification secret key
+*/}}
+{{- define "gitlab.registry.notificationSecret.key" -}}
+{{- default "secret" .Values.global.registry.notificationSecret.key | quote -}}
+{{- end -}}
+
+{{/*
+Return the registry's notification mount
+*/}}
+{{- define "gitlab.registry.notificationSecret.mount" -}}
+- secret:
+    name: {{ template "gitlab.registry.notificationSecret.secret" $ }}
+    items:
+      - key: {{ template "gitlab.registry.notificationSecret.key" $ }}
+        path: registry/notificationSecret
+{{- end -}}
+
+{{/*
+When Geo is enabled on a primary site with registry replication, adds the following notifier
+to send registry events to the primary site's API endpoint.
+Secondary sites should not have this notifier configured.
+*/}}
+{{- define "global.geo.registry.syncNotifier" -}}
+{{- if and .Values.global.geo.enabled (not (include "gitlab.geo.secondary" .)) .Values.global.geo.registry.replication.enabled -}}
+endpoints:
+  - name: geo_event
+    url: https://{{ include "gitlab.gitlab.hostname" . }}/api/v4/container_registry_event/events
+    timeout: 2s
+    {{/* DEPRECATED: use maxretries instead https://gitlab.com/gitlab-org/container-registry/-/issues/1243.*/}}
+    threshold: 5
+    maxretries: 0
+    backoff: 1s
+    headers:
+      Authorization:
+        secret: {{ template "gitlab.registry.notificationSecret.secret" $ }}
+        key: {{ template "gitlab.registry.notificationSecret.key" $ }}
+{{- else -}}
+endpoints: []
+{{- end -}}
+{{- end -}}

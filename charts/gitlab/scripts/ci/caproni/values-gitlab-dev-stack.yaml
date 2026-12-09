@@ -1,0 +1,30 @@
+garage:
+  # Otherwise helm returns before the buckets exist, and GitLab can start without them.
+  waitInit: true
+  # Replaces the default list: the default plus three buckets the chart uses. Keep
+  # `default` first, because it is the bootstrapped bucket.
+  buckets:
+    - default
+    - gitlab-lfs
+    - gitlab-artifacts
+    - gitlab-uploads
+    - gitlab-packages
+    - gitlab-pages
+    - gitlab-dependency-proxy
+    - gitlab-mr-diffs
+    - gitlab-terraform-state
+    - gitlab-backups
+    - tmp
+    - registry
+    - runner-cache
+    - gitlab-ci-secure-files
+    - gitlab-agent-plan-content
+    - gitlab-ci-catalog-bundles
+    - gitlab-duo-session-capsules
+
+# Not used by the GitLab chart, and they cost a StatefulSet and about 6Gi of volumes.
+clickhouse:
+  enabled: false
+
+nats:
+  enabled: false

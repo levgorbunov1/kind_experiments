@@ -1,20 +1,70 @@
+---
 apiVersion: v2
 name: gitlab
-version: 0.1.0
+version: 10.6.3
 appVersion: master
-description: Web-based Git-repository manager with wiki and issue-tracking
-  features.
+description: GitLab is the most comprehensive AI-powered DevSecOps Platform.
 keywords:
 - gitlab
 home: https://about.gitlab.com/
-icon: https://gitlab.com/gitlab-com/gitlab-artwork/raw/master/logo/logo-square.svg
+icon: https://gitlab.com/gitlab-com/gitlab-artwork/raw/master/logo/logo-square.png
 sources:
 - https://gitlab.com/gitlab-org/charts/gitlab
 maintainers:
 - name: GitLab Inc.
   email: support@gitlab.com
+annotations:
+  gitlab.com/minOperatorVersion: ">=3.5.0-0"
 dependencies:
-- name: praefect
-  condition: global.praefect.enabled
-- name: gitlab-pages
-  condition: global.pages.enabled
+- name: gitlab
+  version: "*.*.*"
+- name: certmanager-issuer
+  version: "*.*.*"
+- name: registry
+  version: "*.*.*"
+- name: cert-manager
+  version: v1.21.3
+  repository: oci://quay.io/jetstack/charts
+  condition: installCertmanager
+  alias: certmanager
+- name: prometheus
+  version: 31.0.2
+  repository: oci://ghcr.io/prometheus-community/charts
+  condition: prometheus.install
+- name: gitlab-runner
+  version: 0.94.3
+  repository: oci://registry.gitlab.com/charts/charts.gitlab.io/release
+  condition: gitlab-runner.install
+- name: nginx-ingress
+  condition: nginx-ingress.enabled
+  version: "*.*.*"
+- name: nginx-ingress
+  condition: nginx-ingress-geo.enabled
+  version: "*.*.*"
+  alias: nginx-ingress-geo
+- name: gitlab-zoekt
+  version: 4.2.1
+  repository: oci://registry.gitlab.com/charts/charts.gitlab.io/release
+  condition: gitlab-zoekt.install
+- name: openbao
+  version: 1.2.5
+  repository: oci://registry.gitlab.com/charts/charts.gitlab.io/release
+  condition: openbao.install
+- name: traefik
+  repository: https://helm.traefik.io/traefik
+  condition: traefik.install
+  version: 10.19.4
+- name: kubernetes-ingress
+  alias: haproxy
+  version: 1.39.4
+  condition: haproxy.install
+  repository: https://haproxytech.github.io/helm-charts
+- name: gateway-helm
+  alias: envoy-gateway
+  repository: oci://registry-1.docker.io/envoyproxy
+  version: 1.10.0
+  condition: global.gatewayApi.installEnvoy
+- name: ai-gateway
+  version: 0.16.1
+  repository: https://gitlab.com/api/v4/projects/gitlab-org%2fcharts%2fai-gateway-helm-chart/packages/helm/devel
+  condition: ai-gateway.install

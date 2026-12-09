@@ -1,0 +1,287 @@
+---
+stage: Developer Experience
+group: Application Lifecycle
+info: To determine the technical writer assigned to the Stage/Group associated with this page, see <https://handbook.gitlab.com/handbook/marketing/product-and-technical-marketing/technical-writing/#assignments>
+title: Design Decisions
+---
+
+This documentation collects reasoning and decisions made
+regarding the design of the Helm charts in this repository. Proposals welcome, see [Decision Making](decision-making.md) for how we apply decisions.
+
+## Attempt to catch problematic configurations
+
+Due to the complexity of these charts and their level of flexibility, there are some
+overlaps where it is possible to produce a configuration that would lead to an
+unpredictable, or entirely non-functional deployment. In an effort
+to prevent known problematic settings combinations, we have implemented template logic
+designed to detect and warn the user that their configuration will not work.
+
+This replicates the behavior of deprecations, but is specific to ensuring functional configuration.
+
+Introduced in [!757 checkConfig: add methods to test for known errors](https://gitlab.com/gitlab-org/charts/gitlab/-/merge_requests/757)
+
+## Breaking changes via deprecation
+
+During the development of these charts, we occasionally make improvements that require
+alterations to the properties of existing deployments. One example was the migration of
+external object storage configuration from properties to secrets (in observance of our
+preference).
+
+As a means of preventing a user from accidentally deploying an updated version of these
+charts which includes a breaking change against a configuration that would not function, we
+have chosen to implement [deprecation](../development/_index.md#handling-configuration-deprecations) notifications. These are designed to detect
+properties have been relocated, altered, replaced, or removed entirely, then inform
+the user of what changes need to be made to the configuration. This may include informing
+the user to see documentation on how to replace a property with a secret. These notifications
+will cause the Helm `install` or `upgrade` commands to stop with a parse error, and output a complete list of items that need to be addressed. We have taken care to ensure a user will not be placed into a loop of error, fix, repeat.
+
+All deprecations must be addressed in order for a successful deployment to occur. We believe
+the user would prefer to be informed of a breaking change over experiencing unexpected
+behavior or complete failure that requires debugging.
+
+Introduced in [!396 Deprecations: implement buffered list of deprecations](https://gitlab.com/gitlab-org/charts/gitlab/-/merge_requests/396)
+
+## Preference of Secrets in initContainer over Environment
+
+Much of the container ecosystem has, or expects, the capability to be configured
+through environment variables. This [configuration practice](https://12factor.net/config)
+stems from the concept of [The Twelve-Factor App](https://12factor.net). This
+greatly simplifies configuration across multiple deployment environments, but there
+remains a security concern with passing connection secrets such as passwords and
+private keys via the container's environment.
+
+Most container ecosystems provide a simple method to inspect the state of a running
+container, which usually includes the environment. Using [Docker](https://www.docker.com/)
+as an example, any process capable of communicating with the daemon can query the
+state of all running containers. This means that if you have a privileged container
+such as [`dind`](https://hub.docker.com/r/gitlab/dind/), that container can then inspect the environment of _any_ container
+on a given node, and expose _all_ secrets contained within.
+As a part of the [complete DevOps lifecycle](https://about.gitlab.com/blog/from-dev-to-devops/), [`dind`](https://hub.docker.com/r/gitlab/dind/) is regularly
+used for building containers that will be pushed to a registry and subsequently
+deployed.
+
+This concern is why we've decided to prefer the population of sensitive information
+via [initContainers](https://kubernetes.io/docs/concepts/workloads/pods/init-containers/).
+
+Related issues:
+
+- [#90](https://gitlab.com/gitlab-org/charts/gitlab/-/issues/90)
+- [#114](https://gitlab.com/gitlab-org/charts/gitlab/-/issues/114)
+
+## Sub-charts are deployed from global chart
+
+All sub-charts of this repository are designed to be deployed via the global chart.
+Each component can still be deployed individually, but make use of a common set of
+properties facilitated by the global chart.
+
+This decision simplifies both the use and maintenance of the repository as a whole.
+
+Related issue:
+
+- [#352](https://gitlab.com/gitlab-org/charts/gitlab/-/issues/352)
+
+## Template partials for `gitlab/*` should be global whenever possible
+
+All template partials of the `gitlab/*` sub-charts should be a part of the global or
+GitLab sub-chart `templates/_helpers.tpl` whenever possible. Templates from
+[forked charts](#forked-charts) will remain a part of those charts. This reduces
+the maintenance impact of these forks.
+
+The benefits of this are straight-forward:
+
+- Increased DRY behavior, leading to easier maintenance. There should be no reason
+  to have duplicates of the same function across multiple sub-charts when a single
+  entry will suffice.
+- Reduction of template naming conflicts. All [partials throughout a chart are compiled together](https://helm.sh/docs/chart_template_guide/named_templates/#declaring-and-using-templates-with-define-and-template),
+  and thus we can treat them like the global behavior they are.
+
+Related issue:
+
+- [#352](https://gitlab.com/gitlab-org/charts/gitlab/-/issues/352)
+
+## Bundling Envoy Gateway
+
+We're packaging the official [Envoy Gateway](https://gateway.envoyproxy.io/) chart
+to assist transitions from our previously bundled NGINX Ingress chart and ensure a
+seamless installation process.
+
+### Gateway API Background
+
+The [Gateway API](https://gateway-api.sigs.k8s.io/) is Kubernetes' successor to the
+Ingress API, designed to provide more expressive routing capabilities and better
+separation of concerns. Unlike Ingress, which conflated configuration responsibilities,
+Gateway API defines three distinct roles:
+
+- **Infrastructure Provider**: Installs and manages the Gateway controller implementation
+  (e.g., Envoy Gateway, Istio, Kong) and defines GatewayClass resources.
+- **Cluster Operator**: Configures Gateway resources that provision load balancers and
+  define network boundaries.
+- **Application Developer** (for example GitLab, Inc): Creates Route resources (HTTPRoute, TCPRoute, etc.) that
+  attach to Gateways and route traffic to their services.
+
+This separation allows organizations to divide networking responsibilities: infrastructure
+teams manage the controller and gateway infrastructure, while application teams manage
+their own routing without needing cluster-level permissions.
+
+### Why Bundle a Gateway Controller?
+
+Packaging Envoy Gateway with GitLab intentionally diverges from Gateway API's intended
+persona separation. In the Gateway API model, infrastructure providers (not applications)
+would install controllers, and cluster operators would provision Gateways separately
+from application deployments.
+
+However, bundling provides critical advantages for GitLabs use case, but also carries some risks.
+
+### Advantages
+
+- Delivers a validated, pre-configured networking solution for GitLab exposure.
+- Streamlines the transition from existing bundled Ingress controllers.
+- Simplifies adoption across GitLab-managed infrastructure (including .com,
+  Dedicated) and the GitLab Environment Toolkit.
+- Many Cloud Provider's Gateway implementation do not support TCPRoutes, which
+  are a requirement to expose GitLab for SSH traffic.
+- Provides FIPS customers, including Dedicated for Government, a migration path
+  from the bundled NGINX Ingress, which GitLab currently offers FIPS builds for.
+- Envoy Gateway offers powerful extensions to the standard Gateway API. These extensions
+  enable advanced configuration not available with the standard Gateway API.
+- Enables adoption of Envoy, which other GitLab functionalities
+  will depend on.
+- Customers can still choose to deploy their preferred Gateway API controller
+  to use instead of the bundled Envoy Gateway.
+
+The implementation of the Gateway within the GitLab application will consider customers
+who to follow the prescribed personas of Gateway API and maintain the option to allow
+Cluster Operators the choice of managing the Gateway themselves.
+Likewise, customers with special or unusual configuration requirements for their Gateways
+will be encouraged to manage and configure the Gateway themselves.
+
+GitLab chart will use standard and stable Gateway API resources where possible. Experimental
+or provider-specific resources are only used for optional features or for functionality not
+configurable with standard or with stable resources such as Git via SSH, cross serving gRPC
+and WSS traffic for KAS, or for Smartcard support.
+
+### Considerations
+
+- Gateway API and Envoy Gateway require specific Cluster Resource Definitions.
+  Since [Helm doesn't support CRD upgrades](https://helm.sh/docs/v3/chart_best_practices/custom_resource_definitions/),
+  manual intervention may be necessary.
+- Packaging a Gateway API controller alongside an application diverges from the
+  intended [separation of user personas](https://gateway-api.sigs.k8s.io/).
+- FIPS-compliant deployments must utilize alternative images rather than official
+  upstream versions. GitLab owned FIPS builds are currently
+  [work in progress](https://gitlab.com/gitlab-org/build/CNG/-/merge_requests/2716).
+
+## Forked charts
+
+The following charts have been forked or re-created in this repository following
+our [guidelines for forks and new charts](../development/readiness/_index.md)
+
+## Redis, PosgreSQL, and MinIO
+
+GitLab chart bundled Redis, PostgreSQL, and MinIO for evaluation and testing purposes
+until GitLab 19.0 (GitLab chart 10.0).
+
+Because of several changes to licensing, project maintenance, and public image availability,
+these components will be removed with no replacement. To deploy GitLab chart, these
+components must be managed externally.
+
+### registry
+
+Our [registry chart](../charts/registry/_index.md) was altered from the upstream [`docker-registry`](https://github.com/helm/charts/tree/master/stable/docker-registry).
+
+- Automatically hook authentication to the GitLab services.
+
+### NGINX Ingress
+
+Our [NGINX Ingress chart](../charts/nginx/_index.md) was altered from the upstream [NGINX Ingress](https://github.com/kubernetes/ingress-nginx).
+
+- Add feature to allow for the TCP ConfigMap to be external to the chart
+- Add feature to allow Ingress class to be templated based on release name
+
+## Kubernetes version used throughout chart
+
+To maximize support for different Kubernetes versions, use a `kubectl` that's
+one minor version lower than the current stable release of Kubernetes.
+This should allow support for at least three, and quite possibly more
+Kubernetes minor versions. For further discussion on `kubectl` versions, see
+[issue 1509](https://gitlab.com/gitlab-org/charts/gitlab/-/issues/1509).
+
+Related Issues:
+
+- [`charts/gitlab#1509`](https://gitlab.com/gitlab-org/charts/gitlab/-/issues/1509)
+- [`charts/gitlab#1583`](https://gitlab.com/gitlab-org/charts/gitlab/-/issues/1583)
+
+Related Merge Requests:
+
+- [`charts/gitlab!1053`](https://gitlab.com/gitlab-org/charts/gitlab/-/merge_requests/1053)
+- [`build/CNG!329`](https://gitlab.com/gitlab-org/build/CNG/-/merge_requests/329)
+- [`gitlab-build-images!251`](https://gitlab.com/gitlab-org/gitlab-build-images/-/merge_requests/251)
+
+## Image variants shipped with CNG
+
+Date: 2022-02-10
+
+The [CNG project](https://gitlab.com/gitlab-org/build/CNG) ships images based on both Debian and UBI. The decision to maintain configuration
+for both distributions was based upon the following:
+
+- Why we ship Debian-based images:
+  - Track record, precedent
+  - Familiarity with distribution
+  - Community vs "enterprise"
+  - Lack of perceived vendor lock-in
+- Why we ship UBI-based images:
+  - Required in some customer environments
+  - Required for RHEL certification and inclusion into the OpenShift Marketplace / RedHat Catalog
+
+Further discussion on this topic can be found in [issue #3095](https://gitlab.com/gitlab-org/charts/gitlab/-/issues/3095).
+
+## Kubernetes release support policy
+
+Date: 2024-03-26
+
+GitLab will officially support three minor releases of Kubernetes: `N`, `N-1`,
+and `N-2`. `N` is either:
+
+- The latest released minor version of Kubernetes, if we have finished
+  qualifying it.
+- The next most recent minor version, if we have not finished or started qualifying
+  the most recent minor version.
+
+For example, if the current releases available are `1.28`, `1.27`, `1.26`,
+`1.25` and we have not qualified release `1.28`, then `N` would be `1.27` and we
+would officially support releases `1.25`, `1.26`, and `1.27` as shown in this
+table.
+
+| Release | Reference |
+|---------|-----------|
+| `1.27`  | `N`       |
+| `1.26`  | `N-1`     |
+| `1.25`  | `N-2`     |
+
+Details can be found at [Distribution Team Kubernetes and OpenShift release support policy](https://handbook.gitlab.com/handbook/engineering/infrastructure-platforms/gitlab-delivery/distribution/k8s-release-support-policy/)
+
+## OpenShift release support policy
+
+Date: 2024-03-26
+
+GitLab will officially support four minor releases of OpenShift -- `N`, `N-1`,
+and `N-2` and `N-3`. Like Kubernetes, `N` is either:
+
+- The latest released minor version of OpenShift, if we have finished qualifying
+  it.
+- The next most recent minor version, if we have not finished or started qualifying
+  the most recent minor version.
+
+For example, if the current releases available are `4.14`, `4.13`, `4.12`,
+`4.11` and we have not qualified release 4.15, then `N` would be `4.14` and we
+would officially support releases `4.14`, `4.13`, `4.12`, and `4.11` as shown in
+this table.
+
+| Release | Reference |
+|---------|-----------|
+| `4.14`  | `N`       |
+| `4.13`  | `N-1`     |
+| `4.12`  | `N-2`     |
+| `4.11`  | `N-2`     |
+
+Details can be found at [Distribution Team Kubernetes and OpenShift release support policy](https://handbook.gitlab.com/handbook/engineering/infrastructure-platforms/gitlab-delivery/distribution/k8s-release-support-policy/)

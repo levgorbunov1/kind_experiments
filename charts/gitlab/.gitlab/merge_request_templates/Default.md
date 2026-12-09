@@ -1,0 +1,38 @@
+## What does this MR do?
+
+<!-- Briefly describe what this MR is about. -->
+
+%{first_multiline_commit}
+
+## Related issues
+
+<!-- Link related issues below. Insert the issue link or reference after the word "Closes" if merging this should automatically close it. -->
+
+## Author checklist
+
+For general guidance, please follow our [Contributing guide](https://gitlab.com/gitlab-org/charts/gitlab/-/blob/master/CONTRIBUTING.md).
+
+### Required
+
+For anything in this list which will not be completed, please provide a reason in the MR discussion.
+
+- [ ] Merge Request Title and Description are up to date, accurate, and descriptive.
+- [ ] MR targeting the appropriate branch.
+- [ ] MR has a green pipeline.
+- [ ] Documentation created/updated.
+- [ ] Tests added/updated.
+- [ ] Have you validated that your change works end-to-end on a real cluster deployment?
+   - Describe how you did it in a comment.
+- [ ] Equivalent MR/issue for [omnibus-gitlab](https://gitlab.com/gitlab-org/omnibus-gitlab) opened.
+- [ ] When ready for review, MR is marked as ready (not a draft) and assigned to a reviewer.
+
+## Reviewers checklist
+
+- [ ] As soon as you begin reviewing, select **Start a review** on your first comment so the MR shows *Reviewer started review*.
+- [ ] MR has a green pipeline on https://gitlab.com/gitlab-org/charts/gitlab.
+- [ ] Consider downstream impact to the Operator, as per [evaluating impact from changes to GitLab chart](https://docs.gitlab.com/operator/developer/charts_dependency). If the change needs a newer Operator, raise `gitlab.com/minOperatorVersion` in `Chart.yaml` to the first Operator release that supports it.
+
+/label ~"section::developer experience" ~"devops::developer experience" ~"group::application lifecycle"
+/assign me
+
+<!-- template sourced from https://gitlab.com/gitlab-org/charts/gitlab/-/blob/master/.gitlab/merge_request_templates/Default.md -->

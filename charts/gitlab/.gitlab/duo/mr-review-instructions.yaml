@@ -1,0 +1,252 @@
+instructions:
+  - name: Values Schema Kept in Sync
+    fileFilters:
+      - "charts/gitlab/charts/gitlab-shell/values.yaml"
+      - "charts/gitlab/charts/webservice/values.yaml"
+    instructions: |
+      Only some sub-charts currently have a `values.schema.json` file. As of this
+      writing, that's:
+      - `charts/gitlab/charts/gitlab-shell/values.schema.json`
+      - `charts/gitlab/charts/webservice/values.schema.json`
+
+      Since this MR modifies the `values.yaml` for one of these charts, check
+      whether the sibling `values.schema.json` above was updated to match, with
+      type validation for the added/modified entry. If not, ask the author to
+      update it.
+
+      Duo Code Review only sees changed files, so it cannot see whether a
+      `values.schema.json` exists for charts outside this list — this fixed list
+      is the only reliable signal. If a new chart gains a `values.schema.json`
+      file, update this list to include it.
+      See: doc/development/validation.md.
+
+  - name: Gateway Listener Docs Kept in Sync
+    fileFilters:
+      - "templates/gateway.yaml"
+      - "values.yaml"
+    instructions: |
+      If a listener on the chart-managed Gateway was added, renamed, or removed
+      (`templates/gateway.yaml` or `gatewayApiResources.gateway.listeners` in
+      `values.yaml`), check that the same MR updates:
+      1. `doc/installation/tls.md`: the listener table under "Certificate secret
+         settings" (name, render condition from `templates/gateway.yaml`, default
+         secret), or the sentence after it for listeners without TLS.
+      2. `doc/advanced/gateway-api/_index.md`: the listener example under
+         "Listener configuration" and the default `sectionName` list under
+         "Additional requirements".
+      3. If the listener gets a section-scoped `ClientTrafficPolicy`, the note
+         under "Envoy Gateway extensions" and the "Requirements" list.
+      If not, ask the author to update them.
+
+  - name: Statefulset Immutable Fields
+    fileFilters:
+      - "charts/**/templates/**/*statefulset*.yaml"
+    instructions: |
+      Only `replicas`, `ordinals`, `template`, `updateStrategy`,
+      `persistentVolumeClaimRetentionPolicy`, and `minReadySeconds` can change
+      after creation in a Kubernetes StatefulSet spec (most commonly hit via
+      `volumeClaimTemplates` edits). Flag any other spec field change, since it
+      breaks `helm upgrade` for existing installs.
+      See: doc/development/validation.md.
+
+  - name: Helm Template Style Guide
+    fileFilters:
+      - "charts/**/templates/**/*.tpl"
+      - "charts/**/templates/**/*.yaml"
+      - "charts/**/templates/**/*.yml"
+      - "templates/**/*.tpl"
+      - "templates/**/*.yaml"
+      - "templates/**/*.yml"
+    instructions: |
+      1. New template/property names should use camelCase (e.g. `assembleHost`), not
+         kebab-case or PascalCase.
+      2. Prefer `nindent` over `indent` for readability.
+      3. When accessing nested `.Values` paths that may not fully exist, prefer
+         safe access (`dig`, `index`, or parentheses) over direct chained access
+         like `.Values.foo.bar.baz`, unless the full path is guaranteed to exist.
+         Exception: `dig` errors when called directly on the bare root `.Values`
+         (e.g. `dig "a" "b" "c" .Values`); call it on a sub-value like
+         `.Values.global` instead, or use `index` / parentheses on the root.
+      4. Question undocumented broad use of `toYaml` on user-supplied config
+         blocks; prefer specific, minimal override keys unless a fully flexible
+         passthrough is clearly needed.
+      5. For sensitive, user-supplied strings (passwords, tokens) rendered into
+         Secrets/ConfigMaps via ERB/gomplate, check values use a format-native
+         encoder (e.g. `.to_json` in ERB, `data.ToJSON` in gomplate) rather than
+         being wrapped in raw quotes.
+      See: doc/development/style_guide.md.
+
+  - name: Deprecations and Removals
+    fileFilters:
+      - "templates/_removal*.tpl"
+      - "templates/NOTES.txt"
+      - "charts/**/templates/NOTES.txt"
+    instructions: |
+      1. New deprecation/removal templates should follow the `gitlab.removal.*`
+         naming convention and be added under the `add templates here` marker in
+         the `gitlab.removals` template (`templates/_removals.tpl`).
+      2. Deprecation and removal messages should identify the affected chart
+         (relative to the global chart, e.g. `gitlab.webservice`) and name the
+         property relative to that chart, plus the action the user should take.
+      3. The `if` guarding a message should not trim the trailing newline (`}}`,
+         not `-}}`), so the rendered output stays readable.
+      4. Detection logic should not assume a key, or parent key, exists; check for
+         use of `if`, `hasKey`, and `empty` before accessing nested properties.
+      See: doc/development/deprecations.md.
+
+  - name: Upgrade Notes Explain User Impact
+    fileFilters:
+      - "doc/releases/**/*.md"
+      - "doc/installation/upgrade.md"
+    instructions: |
+      Chart users read upgrade notes to decide whether an upgrade needs action
+      from them. Check that each new or changed section answers:
+      1. What changed, as behavior or defaults the user sees.
+      2. Who is affected and how to tell: the values or setup to look for, or a
+         command that shows it. If most users are not affected, the note says
+         so, for example "If you did not set `X`, you do not need to do
+         anything."
+      3. What to do: how an affected user moves to the new behavior, as
+         migration steps or the values to change, and whether to apply them
+         before or after the upgrade.
+      4. When it takes effect and how affected users notice: the chart
+         version, and whether a missed change fails at `helm upgrade`, at Pod
+         start, later on a trigger (a scheduled run, a restart, a date), or
+         only changes behavior with no error. For a silent change, name what
+         behaves differently.
+      5. Impact on the upgrade itself: whether it causes downtime, for example
+         Pods that restart together or a Service that is unavailable, and
+         whether it needs a specific order of steps.
+      Not every question applies. For example, a new opt-in option affects no
+      one by default.
+
+      If a section translates the templates into prose (helper names, render
+      conditions, how a value is computed) instead of answering these
+      questions, flag it and suggest a rewrite. Keep details the user acts on,
+      such as which key takes precedence.
+
+      If the MR adds a page for a future major release, or text that promises
+      a change "in <N>.0", ask whether the plan is settled. Major release pages
+      link each major change to its deprecation notice, as in
+      `doc/releases/10_0.md`, so ask which notice covers the change. If the
+      MR or a linked issue names a deprecation issue, ask the author to link
+      it from the note.
+
+  - name: User Docs Focus on How to Use a Setting
+    fileFilters:
+      - "doc/**/*.md"
+      - "!doc/development/**/*"
+      - "!doc/releases/**/*"
+    instructions: |
+      User docs should say what a key or feature does, when and why to use it,
+      and how to use it. If the text translates code or template logic into
+      prose without that, flag it and suggest a rewrite or name what is
+      missing. Keep details the user needs to choose a value, such as which key
+      takes precedence or what happens when the key is unset.
+
+  - name: Configuration Validation Checks (checkConfig)
+    fileFilters:
+      - "templates/_checkConfig*.tpl"
+    instructions: |
+      This template family fails the deployment early (via `fail`) on a
+      known-problematic configuration, regardless of deprecation status — a
+      distinct mechanism from deprecation/removal messaging.
+
+      1. New checks should follow the `gitlab.checkConfig.*` naming convention and
+         be added under the `add templates here` marker in the `gitlab.checkConfig`
+         template (`templates/_checkConfig.tpl`).
+      2. Messages should identify the affected chart(s) (relative to the global
+         chart, e.g. `global.psql`, `registry`) and name the property relative to
+         the affected chart, plus the action the user should take.
+      3. The `if` guarding a message should not trim the trailing newline (`}}`,
+         not `-}}`), and messages should avoid hard line breaks, since they may
+         interpolate configuration values that would break the hard wrapping.
+      4. Detection logic should not assume a key, or parent key, exists; check for
+         use of `if`, `hasKey`, and `empty` before accessing nested properties.
+      5. If a new check was added, check whether `spec/integration/check_config_spec.rb`
+         (or the relevant grouped spec under `spec/integration/check_config/`, e.g.
+         `gitaly_spec.rb`, `postgresql_spec.rb`) was updated to cover it.
+      See: doc/development/checkconfig.md.
+
+  - name: Changelog Entry for User-Facing Changes
+    instructions: |
+      If this MR contains a user-facing change (behavior, defaults, or config that
+      operators or chart users would notice), check whether any commit includes a
+      `Changelog:` git trailer (added, fixed, changed, deprecated, removed,
+      security, performance, or other).
+
+      ONLY IF the change looks user-facing and no commit has a `Changelog:` trailer,
+      ask the author: "This looks like a user-facing change. Could you add a
+      `Changelog:` trailer to the relevant commit? See doc/development/changelog.md
+      for the workflow and accepted values."
+
+      Per doc/development/changelog.md, do not ask for this on purely
+      developer-facing changes, such as refactoring, technical debt remediation,
+      or test suite changes.
+
+  - name: MR Author Checklist for Runtime Changes
+    fileFilters:
+      - "charts/**/templates/**/*"
+      - "templates/**/*"
+      - "charts/**/values.yaml"
+      - "values.yaml"
+    instructions: |
+      This MR changes chart runtime behavior (templates or default values). The MR
+      author checklist includes:
+      - "Documentation created/updated."
+      - "Tests added/updated."
+      - "Have you validated that your change works end-to-end on a real cluster
+        deployment? - Describe how you did it in a comment."
+      It also states: "For anything in this list which will not be completed,
+      please provide a reason in the MR discussion."
+
+      1. If this MR adds or changes a user-facing `values.yaml` option or behavior
+         and `doc/` wasn't updated, with no reason given in the MR discussion, ask
+         the author to confirm "Documentation created/updated" or provide a reason.
+      2. If this MR changes template logic and no corresponding RSpec spec under
+         `spec/` was added or updated, with no reason given, ask the author to
+         confirm "Tests added/updated" or provide a reason.
+      3. Check the MR description and comments for confirmation of end-to-end
+         validation on a real cluster deployment. ONLY IF this confirmation could
+         not be reliably located, call `create_merge_request_note` using exactly
+         the following text as the note body:
+
+         "I couldn't find a description of end-to-end validation for this change.
+         Before requesting a review, please confirm you've validated this change
+         end-to-end on a real cluster deployment and describe how in a comment,
+         then check off the corresponding item in the MR checklist. See
+         https://docs.gitlab.com/charts/development/environment_setup/
+         if you need to set up a local development cluster."
+
+  - name: RSpec Test Practices
+    fileFilters:
+      - "spec/**/*.rb"
+    instructions: |
+      1. Flag a `:focus` tag left on a `describe`/`context`/`it` block (e.g.
+         `it 'x', :focus => true do`); per doc/development/rspec.md it restricts
+         the run to tagged tests only, so check it wasn't left in by mistake.
+      2. Flag a test that sets a value to `{}` to represent removing/clearing a
+         key: an empty hash produces no change when merged, whereas Helm's
+         `coalesceValues` (unlike Ruby's `deep_merge`) removes the key only when
+         set to `null`. Use `null` for key removal in test values.
+      3. Flag use of the imperative `merge!` unless a comment explains why it's
+         needed.
+      4. If a new test needs a real Kubernetes cluster, check it's placed in
+         `spec/features` rather than alongside `helm template`-only specs.
+      5. If several new `it` blocks each make a single assertion against the same
+         `HelmTemplate` instance, suggest consolidating them into one `it` with
+         multiple `expect` calls, since each `it` block re-runs an expensive `helm
+         template` invocation.
+      See: doc/development/rspec.md.
+
+  - name: Downstream Impact on GitLab Operator
+    fileFilters:
+      - "values.yaml"
+      - "charts/**/values.yaml"
+      - "**/values.schema.json"
+    instructions: |
+      The MR reviewers checklist includes: "Consider downstream impact to the
+      Operator, as per evaluating impact from changes to GitLab chart
+      (https://docs.gitlab.com/operator/developer/charts_dependency)." Since this MR
+      changes `values.yaml` or `values.schema.json`, remind the reviewer of this
+      checklist item.

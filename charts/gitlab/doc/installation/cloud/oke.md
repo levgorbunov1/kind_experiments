@@ -1,0 +1,75 @@
+---
+stage: Developer Experience
+group: Application Lifecycle
+info: To determine the technical writer assigned to the Stage/Group associated with this page, see <https://handbook.gitlab.com/handbook/marketing/product-and-technical-marketing/technical-writing/#assignments>
+title: Preparing OKE resources for the GitLab chart
+---
+
+{{< details >}}
+
+- Tier: Free, Premium, Ultimate
+- Offering: GitLab Self-Managed
+
+{{< /details >}}
+
+For a fully functional GitLab instance, you need a few resources before
+deploying the GitLab chart to [Oracle Container Engine for Kubernetes (OKE)](https://docs.oracle.com/en-us/iaas/Content/ContEng/Concepts/contengoverview.htm). Check how to [prepare](https://docs.oracle.com/en-us/iaas/Content/ContEng/Concepts/contengprerequisites.htm) your Oracle Cloud Infrastructure tenancy before creating the OKE cluster.
+
+## Creating the OKE cluster
+
+Prerequisites:
+
+- Install the [prerequisites](../tools.md).
+
+To provision the Kubernetes cluster manually, follow the
+[OKE instructions](https://docs.oracle.com/en-us/iaas/Content/ContEng/Tasks/contengcreatingclusterusingoke.htm). Check the list of compute [shapes](https://docs.oracle.com/en-us/iaas/Content/ContEng/Reference/contengimagesshapes.htm#shapes) available for worker nodes supported by OKE.
+
+Size the cluster to meet the [cluster requirements](_index.md#cluster-requirements).
+On x86 shapes, one OCPU provides two vCPUs.
+
+### External access to GitLab
+
+By default, the GitLab chart deploys the [bundled Envoy Gateway](../../charts/envoygateway/_index.md),
+which creates an Oracle Cloud Infrastructure Public Load Balancer with 100Mbps shape. The Load
+Balancer service assigns a floating public IP address which doesn't come from
+the host subnet.
+
+To change the shape and other configurations (port, SSL, security lists, etc.)
+during the installation of the chart, you can use the following command line argument
+`gatewayApiResources.gateway.infrastructure.annotations`. For example, to specify a
+Load Balancer with a 400Mbps shape:
+
+```shell
+--set gatewayApiResources.gateway.infrastructure.annotations."service\.beta\.kubernetes\.io/oci-load-balancer-shape"="400Mbps"
+```
+
+Once deployed, you can check the annotations associated with the Envoy Gateway service:
+
+```plaintext
+$ kubectl get service --all-namespaces -l gateway.envoyproxy.io/owning-gateway-name=<RELEASE>-gw -o yaml
+
+apiVersion: v1
+kind: Service
+metadata:
+  annotations:
+    ...
+    service.beta.kubernetes.io/oci-load-balancer-shape: 400Mbps
+    ...
+```
+
+Check the [OKE Load Balancer documentation](https://docs.oracle.com/en-us/iaas/Content/ContEng/Tasks/contengcreatingloadbalancer.htm) for more information.
+
+## Next steps
+
+Once you have the cluster up and running, continue with the
+[installation of the chart](../deployment.md). Set the DNS domain name via the
+`global.hosts.domain` option, but omit the static IP setting via the
+`global.hosts.externalIP` option.
+
+After completing the deployment, you can query the Load Balancer's IP address to associate with the DNS record type:
+
+```shell
+kubectl get gateway/<RELEASE>-gw -ojsonpath='{.status.addresses[0].value}'
+```
+
+`<RELEASE>` should be substituted with the release name used in `helm install <RELEASE>`.

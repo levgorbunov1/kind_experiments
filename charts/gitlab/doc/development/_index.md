@@ -1,0 +1,223 @@
+---
+stage: Developer Experience
+group: Application Lifecycle
+info: To determine the technical writer assigned to the Stage/Group associated with this page, see <https://handbook.gitlab.com/handbook/marketing/product-and-technical-marketing/technical-writing/#assignments>
+title: Contribute to Helm chart development
+---
+
+Our contribution policies can be found in [CONTRIBUTING.md](https://gitlab.com/gitlab-org/charts/gitlab/-/blob/master/CONTRIBUTING.md)
+
+Contributing documentation changes to the charts requires only a text editor. Documentation is stored in the [`doc/`](https://gitlab.com/gitlab-org/charts/gitlab/-/tree/master/doc) directory.
+
+## Architecture
+
+Before starting development, it is helpful to review the goals, architecture, and design decisions for the charts.
+
+See [Architecture of GitLab Helm charts](../architecture/_index.md) for this information.
+
+## Adding a new chart or component
+
+See the [new charts readiness documentation](readiness/_index.md) for guidance to add a new component or subchart
+to the GitLab Helm chart.
+
+## Environment setup
+
+See [setting up your development environment](environment_setup.md) to prepare your workstation for charts development.
+
+## Style guide
+
+See the [chart development style guide](style_guide.md) for guidelines and best practices for chart development.
+
+## Secrets
+
+The chart generates its secrets from one declarative manifest. See
+[adding a generated secret](secrets.md) to add one.
+
+Secret generation can also be delegated to a controller. See the
+[GitLabSecrets controller contract](secrets_controller.md) for the resource the chart
+renders in that mode.
+
+## Certificates image
+
+The `certificates` init container runs a script from the certificates image to build each Pod's CA
+trust store. See the [certificates image contract](certificates_image.md) for what the image must provide.
+
+## Writing and running tests
+
+We run several different types of tests to validate the charts work as intended.
+
+### Developing RSpec tests
+
+Unit tests are written in RSpec and stored in the `spec/` directory of the chart repository.
+
+Read the notes on [creating RSpec tests](rspec.md) to validate the
+functionality of the chart.
+
+### Developing bats tests
+
+Unit tests for functions in shell scripts are written in [bats](https://bats-core.readthedocs.io/en/stable/) and stored next to the script file they are testing in the `scripts/` directory of the chart repository.
+
+Read the notes on [creating bats tests](bats.md) to validate functions in the scripts used in this project.
+
+### Testing on cloud providers
+
+CI tests the charts on k3d clusters only. To test changes that depend on a cloud provider, like load balancers,
+storage, or cloud identities, see [provider-specific testing](provider_testing.md).
+
+### Running GitLab QA
+
+[GitLab QA](https://gitlab.com/gitlab-org/gitlab-qa) can be used to run integrations and functional tests against a deployed cloud-native GitLab installation.
+
+[Read more in the GitLab QA chart docs](gitlab-qa/_index.md).
+
+### ClickHouse
+
+[Instructions](clickhouse.md) for configuring an external ClickHouse server with GitLab.
+
+### NATS
+
+[Instructions](nats.md) for configuring an external NATS server with GitLab.
+
+### Envoy connection lifecycle
+
+[Instructions](envoy_connection_lifecycle.md) for validating that Envoy closes idle
+upstream connections to Webservice on a deployed environment.
+
+## Versioning and Release
+
+Details on the version scheme, branching and tags can be found in [release document](release.md).
+
+## Changelog Entries
+
+All `CHANGELOG.md` entries should be created via the [changelog entries](changelog.md) workflow.
+
+## Pipelines
+
+GitLab CI pipelines run on pipelines for:
+
+- Merge requests
+- Default branch
+- Stable branches
+- Tags
+- Nightlies - run on the default branch on dev
+
+The configuration for these CI pipelines is managed in:
+
+- [`.gitlab-ci.yml`](https://gitlab.com/gitlab-org/charts/gitlab/-/blob/master/.gitlab-ci.yml)
+- Files under [`.gitlab/ci/`](https://gitlab.com/gitlab-org/charts/gitlab/tree/master/.gitlab/ci/)
+- Every commit builds have further configuration discussed under [release](release.md#consumed-by-production-services).
+
+### Review apps
+
+We use [Review apps](https://docs.gitlab.com/ci/review_apps/) in CI to
+deploy running instances of the Helm Charts and test against them.
+
+We deploy these Review apps to k3d clusters running in the runner,
+confirm that the Helm release is created successfully,
+and then run [GitLab QA](gitlab-qa/_index.md) and other [RSpec tests](rspec.md).
+
+We run k3d environments for:
+
+1. Each Kubernetes version supported by GitLab chart.
+   - Note: The 1.34 envionment also tests GitLab with the next PostgreSQL major version (18).
+1. One environment to test arm64 deployments.
+1. One environment to test Ingress behavior (instead of Gateway API) with the bundled NGINX Ingress chart.
+1. One environment to test Ingress behavior against an externally managed Traefik installation.
+   - The bundled NGINX Ingress, Traefik, and HAProxy charts are deprecated and are removed in 20.0.
+     This environment installs the upstream Traefik chart into its own namespace, outside of the
+     GitLab chart, so that the `Ingress` resources the chart renders stay under test after the removal.
+
+### Caproni review environments
+
+The v1.37 `k3d` job deploys the chart through
+[Caproni](https://gitlab.com/gitlab-org/caproni), the tool GitLab developers use to run
+cloud-native GitLab. It runs the same child pipeline as the other k3d jobs (RSpec
+feature specs, GitLab QA, and the Allure report). The goal is for chart CI to deploy GitLab
+with the same tooling and external services as development environments. The other k3d
+jobs move to Caproni one at a time.
+
+Setting `DEPLOY_DRIVER: caproni` on a job switches its deploy step in `.gitlab/ci/k3d-templates.gitlab-ci.yml`
+from `scripts/ci/k3d_deploy.sh` to `scripts/ci/caproni_deploy.sh`. The Caproni configuration
+lives in
+[`scripts/ci/caproni/`](https://gitlab.com/gitlab-org/charts/gitlab/tree/master/scripts/ci/caproni/).
+Points worth knowing:
+
+- The chart is installed from the job's checkout, so the job tests the branch's chart.
+- External services come from the
+  [`gitlab-dev-stack`](https://gitlab.com/gitlab-org/cloud-native/charts/gitlab-dev-stack)
+  chart, which Caproni users also run, instead of the k3d jobs' `scripts/ci/lib/` scripts.
+- Caproni passes Helm the same `scripts/ci/values/gitlab-chart/*` inputs as the k3d jobs,
+  in the same order, with `scripts/ci/caproni/values-gitlab.yaml` in place of the
+  `external-*` files. The list differs per job, so `caproni_deploy.sh` writes it to
+  `scripts/ci/caproni/caproni.local.yaml`, which is kept as a job artifact.
+- Caproni, the CloudNativePG operator chart, and `gitlab-dev-stack` are pinned: the Caproni
+  release in `scripts/ci/lib/caproni.sh`, the other two in `scripts/ci/caproni/caproni.yaml`.
+
+For local chart development with Caproni, see
+[`examples/caproni/`](https://gitlab.com/gitlab-org/charts/gitlab/tree/master/examples/caproni/).
+
+## Handling configuration deprecations
+
+There are times in a development where changes in behavior require a functionally breaking change. We try to avoid such changes, but some items can not be handled without such a change.
+
+To handle this, we have implemented the [deprecations template](deprecations.md). This template is designed to recognize properties that need to be replaced or relocated, and inform the user of the actions they need to take. This template will compile all messages into a list, and then cause the deployment to stop via a `fail` call. This provides a method to inform the user at the same time as preventing the deployment the chart in a broken or unexpected state.
+
+See the documentation of the [deprecations template](deprecations.md) for further information on the design, functionality, and how to add new deprecations.
+
+## Attempt to catch problematic configurations
+
+Due to the complexity of these charts and their level of flexibility, there are some overlaps where it is possible to produce a configuration that would lead to an unpredictable, or entirely non-functional deployment. In an effort to prevent known problematic settings combinations, we have the following two patterns in place:
+
+- We use [schema validations](https://helm.sh/docs/topics/charts/#schema-files) for all
+  our sub-charts to ensure the user-specified values meet expectations. See
+  [the documentation](validation.md) to learn more.
+- We implement template logic designed to detect and warn the user that their
+  configuration will not work. See the documentation of the
+  [`checkConfig` template](checkconfig.md) for further information on the design and
+  functionality, and how to add new configuration checks.
+
+## Verifying registry
+
+In development mode, verifying Registry with Docker clients can be difficult. This is partly due to issues with certificate of
+the registry. You can either [add the certificate](https://distribution.github.io/distribution/about/insecure/#use-self-signed-certificates) or
+[expose the registry over HTTP](https://distribution.github.io/distribution/about/insecure/#deploy-a-plain-http-registry) (see `global.hosts.registry.https`).
+Note that adding the certificate is more secure than the insecure registry solution.
+
+## Development features
+
+1. Cells configuration (development only)
+   - Cells-related settings, including TLS secret configuration for topology service clients, are currently in active development and subject to change. For details, see: [TLS Configuration for Cells Components template](cells/tls_configuration.md)
+   - Org Mover API public keys for Cells. For details, see: [Org Mover configuration for Cells](cells/org_mover.md)
+
+1. IAM Auth Service configuration (GitLab.com only)
+   - IAM Auth Service integration is currently experimental and available only on GitLab.com for testing a pre-release service. This feature is subject to change and should not be used in production environments. For details, see: [IAM Auth Service configuration](iam_auth_service.md)
+
+1. IAM Data Access Service configuration (GitLab.com and GitLab Self-Managed, beta)
+   - The IAM Data Access Service integration is in beta. On GitLab Self-Managed, it is part of the Artifact Central closed beta. For details, see: [IAM Data Access Service configuration](iam_data_access_service.md)
+
+1. Artifact Central configuration (GitLab.com and GitLab Self-Managed, beta)
+   - The Artifact Central integration is in beta. On GitLab Self-Managed, it is in closed beta. For details, see: [Artifact Central configuration](artifact_registry.md)
+
+## Troubleshooting a development environment
+
+Developers may encounter unique issues while working on new chart features.
+
+If your development cluster seems to have strange issues, [refer to the troubleshooting guide](troubleshooting.md)
+for more information.
+
+> [!warning]
+> The troubleshooting steps outlined in the link above are for development
+> clusters only. Do not use these procedures in a production environment or
+> data will be lost.
+
+## Additional Helm information
+
+Some information on how all the inner Helm workings behave:
+
+- The Distribution Team has a [training presentation for Helm charts](https://docs.google.com/presentation/d/1CStgh5lbS-xOdKdi3P8N9twaw7ClkvyqFN3oZrM1SNw/present).
+- Templating in Helm is done via Go [text/template](https://pkg.go.dev/text/template)
+  and [sprig](https://pkg.go.dev/github.com/Masterminds/sprig?utm_source=godoc%27).
+- Helm repository has some additional information on developing with Helm in its
+  [tips and tricks section](https://helm.sh/docs/howto/charts_tips_and_tricks/).
+- [Functions and Pipelines](https://helm.sh/docs/chart_template_guide/functions_and_pipelines/).
+- [Subcharts and Globals](https://helm.sh/docs/chart_template_guide/subcharts_and_globals/).

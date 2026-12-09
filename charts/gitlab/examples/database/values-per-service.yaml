@@ -1,0 +1,9 @@
+# Configure separate database for Global, Sidekiq
+global:
+  psql:
+    host: db.global
+gitlab:
+  sidekiq:
+    psql:
+      host: db.sidekiq
+      port: 5431

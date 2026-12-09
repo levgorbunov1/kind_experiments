@@ -1,0 +1,5 @@
+gitlab:
+  gitaly:
+    persistence:
+      storageClass: CUSTOM_STORAGE_CLASS_NAME
+      size: 50Gi

@@ -1,0 +1,21 @@
+---
+stage: Developer Experience
+group: Application Lifecycle
+info: To determine the technical writer assigned to the Stage/Group associated with this page, see <https://handbook.gitlab.com/handbook/marketing/product-and-technical-marketing/technical-writing/#assignments>
+title: 'Configure external services and customize'
+---
+
+- Bringing your own custom [Docker images](custom-images/_index.md)
+- Using an [external database](external-db/_index.md)
+- Using an [external Gitaly](external-gitaly/_index.md)
+- Using an [external GitLab Pages instance](external-gitlab-pages/_index.md)
+- Using an [external Mattermost](external-mattermost/_index.md)
+- Using an [external Ingress controller](external-ingress/_index.md)
+- Using an [external object storage](external-object-storage/_index.md)
+- Using an [external Redis](external-redis/_index.md)
+- Using [FIPS-compliant images](fips/_index.md)
+- Making use of [GitLab Geo functionality](geo/_index.md)
+- Enabling [internal TLS between services](internal-tls/_index.md)
+- Deploying within an [Istio service mesh](istio.md)
+- After install, [managing Persistent Volumes](persistent-volumes/_index.md)
+- Using [Red Hat UBI-based images](ubi/_index.md)

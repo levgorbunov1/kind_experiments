@@ -1,0 +1,1043 @@
+require 'spec_helper'
+require 'helm_template_helper'
+require 'runtime_template_helper'
+require 'yaml'
+
+describe 'Redis configuration' do
+  let(:default_values) do
+    HelmTemplate.defaults
+  end
+
+  let(:template) { HelmTemplate.new(values) }
+  let(:resque_yml_erb) { template.dig('ConfigMap/test-webservice', 'data', 'resque.yml.erb') }
+  let(:resque_yml) { render_erb(resque_yml_erb) }
+
+  def render_erb(raw_template)
+    yaml = RuntimeTemplate.erb(raw_template: raw_template, files: RuntimeTemplate.mock_files)
+    YAML.safe_load(yaml, aliases: true)
+  end
+
+  describe 'global.redis.{connect,read,write}Timeout' do
+    context 'default values' do
+      let(:values) { default_values }
+
+      it 'renders no timeout values' do
+        expect(template.exit_code).to eq(0), "Unexpected error code #{template.exit_code} -- #{template.stderr}"
+        expect(resque_yml["production"].keys).not_to include("connect_timeout", "read_timeout", "write_timeout")
+      end
+    end
+
+    context 'timeouts set' do
+      let(:values) do
+        default_values.deep_merge(YAML.safe_load(%(
+          global:
+            redis:
+              connectTimeout: 3
+              readTimeout: 4
+              writeTimeout: 5
+        )))
+      end
+
+      it 'renders {connect,read,write}_timeout values' do
+        expect(template.exit_code).to eq(0), "Unexpected error code #{template.exit_code} -- #{template.stderr}"
+        expect(resque_yml.dig('production', 'connect_timeout')).to eq(3)
+        expect(resque_yml.dig('production', 'read_timeout')).to eq(4)
+        expect(resque_yml.dig('production', 'write_timeout')).to eq(5)
+      end
+    end
+
+    context 'custom redis database value' do
+      let(:values) do
+        default_values.deep_merge(
+          YAML.safe_load(%(
+            global:
+              redis:
+                host: resque.redis
+                port: 6379
+                database: 4
+            ))
+        )
+      end
+
+      it 'configures Redis' do
+        t = HelmTemplate.new(values)
+        expect(t.exit_code).to eq(0), "Unexpected error code #{template.exit_code} -- #{template.stderr}"
+        expect(t.dig('ConfigMap/test-webservice','data','resque.yml.erb')).to include("resque.redis:6379/4")
+      end
+    end
+  end
+
+  describe 'global.redis.auth.enabled' do
+    let(:values) do
+      default_values.deep_merge(YAML.safe_load(%(
+        global:
+          redis:
+            auth:
+              enabled: true
+      )))
+    end
+
+    context 'when true' do
+      it 'populate password' do
+        t = HelmTemplate.new(values)
+        expect(t.exit_code).to eq(0)
+        expect(t.dig('ConfigMap/test-webservice','data','resque.yml.erb')).to include("redis/redis-password")
+      end
+    end
+
+    context 'when false' do
+      let(:values) do
+        default_values.deep_merge(YAML.safe_load(%(
+          global:
+            redis:
+              auth:
+                enabled: false
+        )))
+      end
+
+      it 'do not populate password' do
+        t = HelmTemplate.new(values)
+        expect(t.exit_code).to eq(0)
+        expect(t.dig('ConfigMap/test-webservice','data','resque.yml.erb')).not_to include("redis/redis-password")
+      end
+    end
+  end
+
+  describe 'global.redis.sentinelAuth.enabled' do
+    let(:values) do
+      default_values.deep_merge(YAML.safe_load(%(
+        global:
+          redis:
+            host: resque.redis
+            sentinels:
+            - host: s1.resque.redis
+              port: 26379
+            sentinelAuth:
+              enabled: true
+      )))
+    end
+
+    context 'when true' do
+      it 'populate password' do
+        t = HelmTemplate.new(values)
+        expect(t.exit_code).to eq(0)
+        expect(t.dig('ConfigMap/test-webservice','data','resque.yml.erb')).to include("redis-sentinel/redis-sentinel-password")
+      end
+    end
+
+    context 'when false' do
+      let(:values) do
+        default_values.deep_merge(YAML.safe_load(%(
+          global:
+            redis:
+              senntinelAuth:
+                enabled: false
+        )))
+      end
+
+      it 'do not populate password' do
+        t = HelmTemplate.new(values)
+        expect(t.exit_code).to eq(0)
+        expect(t.dig('ConfigMap/test-webservice','data','resque.yml.erb')).not_to include("redis-sentinel/redis-sentinel-password")
+      end
+    end
+  end
+
+  describe 'redis.yml override' do
+    context 'when redisYmlOverride is set' do
+      context 'when redisYmlOverrideSecrets contains invalid secrets' do
+        let(:values) do
+          default_values.deep_merge(YAML.safe_load(%(
+            global:
+              redis:
+                redisYmlOverride:
+                  chat:
+                    secret: gitlab-redis-chat-credential-v2
+                  cache:
+                    password:
+                      enabled: true
+                      secret: gitlab-redis-cache-credential-v2
+                      key: password
+
+          )))
+        end
+
+        it 'skips render only for invalid secret' do
+          t = HelmTemplate.new(values)
+          expect(t.exit_code).to eq(0)
+
+          projected_volume = t.projected_volume_sources('Deployment/test-webservice-default', 'webservice-secrets')
+          chat_mount =  projected_volume.select { |item| item['secret']['name'] == "gitlab-redis-chat-credential-v2" }
+          cache_mount =  projected_volume.select { |item| item['secret']['name'] == "gitlab-redis-cache-credential-v2" }
+
+          expect(chat_mount.size).to eq(0)
+          expect(cache_mount.size).to eq(1)
+
+          chat_mount =  projected_volume.select { |item| item['secret']['name'] == "test-redis-secret" }
+          test_redis_secrets = YAML.safe_load(%(
+            - secret:
+                name: test-redis-secret
+                items:
+                - key: secret
+                  path: redis/chat-override-password
+            - secret:
+                name: test-redis-secret
+                items:
+                - key: secret
+                  path: redis/redis-password
+          ))
+          expect(chat_mount).to eq(test_redis_secrets)
+        end
+      end
+
+      context 'when using both global.redis.redisYmlOverride.xxx and global.redis.xxx to define secrets' do
+        let(:values) do
+          default_values.deep_merge(YAML.safe_load(%(
+            global:
+              redis:
+                host: placeholder
+                cache:
+                  host: gstg-redis-cache
+                  password:
+                    enabled: true
+                    secret: gitlab-redis-cache-credential-v2
+                    key: password
+                redisYmlOverride:
+                  cache:
+                    host: gstg-redis-cache
+                    password:
+                      enabled: true
+                      secret: gitlab-redis-cache-credential-v3
+                      key: password
+          )))
+        end
+
+        it 'renders both secret without namespace clash' do
+          t = HelmTemplate.new(values)
+          expect(t.exit_code).to eq(0)
+
+          projected_volume = t.projected_volume_sources('Deployment/test-webservice-default', 'webservice-secrets')
+          cache_mount = projected_volume.select { |item| item['secret']['name'] == "gitlab-redis-cache-credential-v2" }
+          override_mount = projected_volume.select { |item| item['secret']['name'] == "gitlab-redis-cache-credential-v3" }
+
+          # 2 mounts to different paths but same secret key to avoid user having to repeatedly define secrets
+          expect(cache_mount.size).to eq(1)
+          expect(override_mount.size).to eq(1)
+          expect(cache_mount.first['secret']['items'].first['path']).to eq("redis/cache-password")
+          expect(override_mount.first['secret']['items'].first['path']).to eq("redis/cache-override-password")
+        end
+      end
+
+      context 'when redisYmlOverride contains disabled secrets' do
+        let(:values) do
+          default_values.deep_merge(YAML.safe_load(%(
+            global:
+              redis:
+                host: placeholder
+                cache:
+                  host: gstg-redis-cache
+                  password:
+                    enabled: true
+                    secret: gitlab-redis-cache-credential-v2
+                    key: password
+                redisYmlOverride:
+                  dbLoadBalancing:
+                    password:
+                      enabled: false
+                      secret: gitlab-redis-db-loadbalancing-rails-credential-v2
+                      key: password
+                  chat:
+                    password:
+                      enabled: true
+                      secret: gitlab-redis-cluster-chat-cache-rails-credential-v2
+                      key: password
+          )))
+        end
+
+        it 'renders custom enabled secrets as a volume alongside other secrets' do
+          t = HelmTemplate.new(values)
+          expect(t.exit_code).to eq(0)
+
+          projected_volume = t.projected_volume_sources('Deployment/test-webservice-default', 'webservice-secrets')
+          cache_mount = projected_volume.select { |item| item['secret']['name'] == "gitlab-redis-cache-credential-v2" }
+          chat_mount = projected_volume.select { |item| item['secret']['name'] == "gitlab-redis-cluster-chat-cache-rails-credential-v2" }
+          dblb_mount = projected_volume.select { |item| item['secret']['name'] == "gitlab-redis-db-loadbalancing-rails-credential-v2" }
+
+          expect(cache_mount.size).to eq(1) # override secrets show up in the same location
+          expect(chat_mount.size).to eq(1) # enabled secret
+          expect(dblb_mount.size).to eq(0) # disabled secret
+
+          dblb_secret = projected_volume.select { |item| item['secret']['items'].first['path'] == "redis/dbLoadBalancing-override-password" }
+          expect(dblb_secret.size).to eq(0) # there should be no secret mounted to this path, because password is disabled
+        end
+      end
+
+      context 'when rendering redis.yml.erb' do
+        let(:values) do
+          default_values.deep_merge(YAML.safe_load(%(
+          global:
+            redis:
+              redisYmlOverride:
+                queues:
+                  host: gprd-redis-queues
+                  password: <%= ERB::Util::url_encode(File.read(\"/etc/gitlab/redis/some-password\").strip) %>
+                chat:
+                  host: gprd-redis-chat
+                  password:
+                    enabled: false
+                    secret: gitlab-redis-chat-credentials-v2
+                    key: password
+                cache:
+                  host: gprd-redis-cache
+                  other_keys:
+                  - node1
+                  - node2
+                  password:
+                    enabled: true
+                    secret: gitlab-redis-cache-credentials-v2
+                    key: password
+
+        )))
+        end
+
+        it 'replaces password with ERB string where required' do
+          t = HelmTemplate.new(values)
+          expect(t.exit_code).to eq(0)
+
+          actual = YAML.safe_load(t.dig('ConfigMap/test-webservice','data','redis.yml.erb'))
+          expect(actual).to eq(
+            {
+              'production' => {
+                # enabled secret
+                'cache' => {
+                  'host' => 'gprd-redis-cache',
+                  'password' => "<%= File.read(\"/etc/gitlab/redis/cache-override-password\").strip.to_json %>",
+                  'other_keys' => %w[node1 node2]
+                },
+                # disabled secret
+                'chat' => {
+                  'host' => 'gprd-redis-chat'
+                },
+                # password being a string
+                'queues' => {
+                  'host' => 'gprd-redis-queues',
+                  'password' => "<%= ERB::Util::url_encode(File.read(\"/etc/gitlab/redis/some-password\").strip) %>"
+                }
+              }
+            })
+        end
+
+        it 'renders the password verbatim, without URL-encoding' do
+          # This test is only meaningful if the fixture password contains
+          # characters outside the URL-safe set, otherwise URL-encoding would
+          # be a no-op and the buggy code would pass too.
+          expect(RuntimeTemplate::JUNK_PASSWORD).to match(/[^A-Za-z0-9_.~-]/)
+
+          t = HelmTemplate.new(values)
+          expect(t.exit_code).to eq(0)
+
+          raw = t.dig('ConfigMap/test-webservice', 'data', 'redis.yml.erb')
+          files = RuntimeTemplate.mock_files.merge(
+            '/etc/gitlab/redis/cache-override-password' => RuntimeTemplate::JUNK_PASSWORD,
+            '/etc/gitlab/redis/some-password' => RuntimeTemplate::JUNK_PASSWORD
+          )
+          rendered = YAML.safe_load(RuntimeTemplate.erb(raw_template: raw, files: files))
+
+          expect(rendered.dig('production', 'cache', 'password')).to eq(RuntimeTemplate::JUNK_PASSWORD)
+        end
+      end
+    end
+
+    context 'when redisYmlOverride is not set' do
+      let(:values) { default_values }
+
+      it 'does not render a file' do
+        t = HelmTemplate.new(values)
+        expect(t.exit_code).to eq(0)
+        expect(t.dig('ConfigMap/test-webservice','data')).not_to include('redis.yml.erb')
+      end
+    end
+
+    context 'when redisYmlOverride is configured' do
+      let(:values) do
+        default_values.deep_merge(YAML.safe_load(%(
+          global:
+            redis:
+              redisYmlOverride:
+                foo:
+                  bar: baz
+                bar:
+                  baz: [1, 2, 3]
+                deeply:
+                  nested: value
+                # ERB should pass through Helm without being evaluated
+                some:
+                  password: <%= File.read('/path/to/password').chomp %>
+        )))
+      end
+
+      it 'renders arbitrary values' do
+        t = HelmTemplate.new(values)
+        expect(t.exit_code).to eq(0)
+        actual = YAML.safe_load(t.dig('ConfigMap/test-webservice','data','redis.yml.erb'))
+        expect(actual).to eq(
+          {
+            'production' => values["global"]["redis"]["redisYmlOverride"]
+          }
+        )
+      end
+    end
+  end
+
+  describe 'Split Redis queues' do
+    context 'When sub-queue does not define password' do
+      let(:values) do
+        default_values.deep_merge(
+          YAML.safe_load(%(
+            global:
+              redis:
+                host: resque.redis
+                auth:
+                  secret: rspec-resque
+                cache:
+                  host: cache.redis
+          ))
+        )
+      end
+
+      it 'sub-queue inherits all of password from global.redis' do
+        t = HelmTemplate.new(values)
+        expect(t.exit_code).to eq(0)
+        expect(t.dig('ConfigMap/test-webservice','data','resque.yml.erb')).to include("redis/redis-password")
+        expect(t.dig('ConfigMap/test-webservice','data','resque.yml.erb')).to include("resque.redis")
+        expect(t.dig('ConfigMap/test-webservice','data','redis.cache.yml.erb')).to include("redis/cache-password")
+        expect(t.dig('ConfigMap/test-webservice','data','redis.cache.yml.erb')).to include("cache.redis")
+        secret_mounts =  t.projected_volume_sources('Deployment/test-webservice-default','webservice-secrets').select { |item|
+          item['secret']['name'] == 'rspec-resque'
+        }
+        expect(secret_mounts.length).to eq(2)
+      end
+    end
+
+    context 'When cache defines auth.secret (matching global auth pattern) instead of password' do
+      let(:values) do
+        default_values.deep_merge(YAML.safe_load(%(
+          global:
+            redis:
+              host: resque.redis
+              auth:
+                secret: rspec-resque
+              cache:
+                host: cache.redis
+                auth:
+                  secret: rspec-cache
+        )))
+      end
+
+      it 'cache uses its own auth secret, not the global one' do
+        t = HelmTemplate.new(values)
+        expect(t.exit_code).to eq(0)
+        projected_volume = t.projected_volume_sources('Deployment/test-webservice-default', 'webservice-secrets')
+        redis_mount = projected_volume.select { |item| item['secret']['name'] == "rspec-resque" }
+        cache_mount = projected_volume.select { |item| item['secret']['name'] == "rspec-cache" }
+        expect(t.dig('ConfigMap/test-webservice', 'data', 'resque.yml.erb')).to include("redis/redis-password")
+        expect(t.dig('ConfigMap/test-webservice', 'data', 'redis.cache.yml.erb')).to include("redis/cache-password")
+        # cache should mount its own secret, not the global rspec-resque secret
+        expect(redis_mount.length).to eq(1)
+        expect(cache_mount.length).to eq(1)
+      end
+    end
+
+    context 'When sub-queue defines password.secret, but not password.enabled' do
+      let(:values) do
+        default_values.deep_merge(YAML.safe_load(%(
+          global:
+            redis:
+              host: resque.redis
+              auth:
+                secret: rspec-resque
+              cache:
+                host: cache.redis
+                password:
+                  secret: rspec-cache
+        )))
+      end
+
+      it 'sub-queue inherits from global' do
+        t = HelmTemplate.new(values)
+        expect(t.exit_code).to eq(0)
+        projected_volume = t.projected_volume_sources('Deployment/test-webservice-default','webservice-secrets')
+        redis_mount =  projected_volume.select { |item| item['secret']['name'] == "rspec-resque" }
+        cache_mount =  projected_volume.select { |item| item['secret']['name'] == "rspec-cache" }
+        # check that it gets consumed
+        expect(t.dig('ConfigMap/test-webservice','data','resque.yml.erb')).to include("redis/redis-password")
+        expect(t.dig('ConfigMap/test-webservice','data','redis.cache.yml.erb')).to include("redis/cache-password")
+        # check that they are individually mounted.
+        expect(redis_mount.length).to eq(1)
+        expect(cache_mount.length).to eq(1)
+      end
+    end
+
+    context 'When sub-queue defines password.enabled true, and redis.password.enabled is false' do
+      let(:values) do
+        default_values.deep_merge(YAML.safe_load(%(
+          global:
+            redis:
+              host: resque.redis
+              auth:
+                enabled: false
+                secret: rspec-resque
+              cache:
+                host: cache.redis
+                password:
+                  enabled: true
+                  secret: rspec-cache
+        )))
+      end
+
+      it 'sub-queue uses password, global does not' do
+        t = HelmTemplate.new(values)
+        expect(t.exit_code).to eq(0)
+        projected_volume = t.projected_volume_sources('Deployment/test-webservice-default','webservice-secrets')
+        redis_mount =  projected_volume.select { |item| item['secret']['name'] == "rspec-resque" }
+        cache_mount =  projected_volume.select { |item| item['secret']['name'] == "rspec-cache" }
+        # check that it gets consumed
+        expect(t.dig('ConfigMap/test-webservice','data','resque.yml.erb')).not_to include("redis/redis-password")
+        expect(t.dig('ConfigMap/test-webservice','data','redis.cache.yml.erb')).to include("redis/cache-password")
+        # check that they are individually mounted.
+        expect(redis_mount.length).to eq(0)
+        expect(cache_mount.length).to eq(1)
+      end
+    end
+
+    context 'When sub-queue defines password.enabled false, and redis.password.enabled is true' do
+      let(:values) do
+        default_values.deep_merge(YAML.safe_load(%(
+          global:
+            redis:
+              host: resque.redis
+              auth:
+                enabled: true
+                secret: rspec-resque
+              cache:
+                host: cache.redis
+                password:
+                  enabled: false
+                  secret: rspec-cache
+        )))
+      end
+
+      it 'sub-queue does not use password, global does' do
+        t = HelmTemplate.new(values)
+        expect(t.exit_code).to eq(0)
+        projected_volume = t.projected_volume_sources('Deployment/test-webservice-default','webservice-secrets')
+        redis_mount =  projected_volume.select { |item| item['secret']['name'] == "rspec-resque" }
+        cache_mount =  projected_volume.select { |item| item['secret']['name'] == "rspec-cache" }
+        # check that it gets consumed
+        expect(t.dig('ConfigMap/test-webservice','data','resque.yml.erb')).to include("redis/redis-password")
+        expect(t.dig('ConfigMap/test-webservice','data','redis.cache.yml.erb')).not_to include("redis/cache-password")
+        # check that they are individually mounted.
+        expect(redis_mount.length).to eq(1)
+        expect(cache_mount.length).to eq(0)
+      end
+    end
+
+    context 'When global defines user' do
+      let(:values) do
+        default_values.deep_merge(YAML.safe_load(%(
+          global:
+            redis:
+              host: resque.redis
+              user: resque-user
+              auth:
+                enabled: true
+                secret: rspec-resque
+              cache:
+                host: cache.redis
+        )))
+      end
+
+      it 'global uses user' do
+        t = HelmTemplate.new(values)
+        expect(t.exit_code).to eq(0)
+        # check that it gets correct hosts & port are used
+        expect(t.dig('ConfigMap/test-webservice','data','resque.yml.erb')).to include("resque-user")
+      end
+    end
+
+    context 'When sub-queue defines port, but not host' do
+      let(:values) do
+        default_values.deep_merge(
+          YAML.safe_load(%(
+            global:
+              redis:
+                host: resque.redis
+                port: 6379
+                cache:
+                  port: 9999
+          ))
+        )
+      end
+
+      it 'sub-queue uses port, global host' do
+        t = HelmTemplate.new(values)
+        expect(t.exit_code).to eq(0)
+        # check that it gets correct hosts & port are used
+        expect(t.dig('ConfigMap/test-webservice','data','resque.yml.erb')).to include("resque.redis:6379")
+        expect(t.dig('ConfigMap/test-webservice','data','redis.cache.yml.erb')).to include("resque.redis:9999")
+      end
+    end
+
+    context 'When global and sub-queue defines Sentinels' do
+      let(:values) do
+        default_values.deep_merge(YAML.safe_load(%(
+          global:
+            redis:
+              host: resque.redis
+              port: 6379
+              sentinels:
+              - host: s1.resque.redis
+                port: 26379
+              - host: s2.resque.redis
+                port: 26379
+              cache:
+                host: cache.redis
+                sentinels:
+                - host: s1.cache.redis
+                  port: 26379
+                - host: s2.cache.redis
+                  port: 26379
+        )))
+      end
+
+      it 'separate sentinels are populated' do
+        t = HelmTemplate.new(values)
+        expect(t.exit_code).to eq(0)
+        # check that it they consumed only in sub-queue
+        expect(t.dig('ConfigMap/test-webservice','data','resque.yml.erb')).to include("sentinels:")
+        expect(t.dig('ConfigMap/test-webservice','data','resque.yml.erb')).to include("s1.resque.redis")
+        expect(t.dig('ConfigMap/test-webservice','data','redis.cache.yml.erb')).to include("sentinels:")
+        expect(t.dig('ConfigMap/test-webservice','data','redis.cache.yml.erb')).to include("s1.cache.redis")
+      end
+    end
+
+    context 'When only sub-queue defines Sentinels' do
+      let(:values) do
+        default_values.deep_merge(YAML.safe_load(%(
+          global:
+            redis:
+              host: resque.redis
+              port: 6379
+              cache:
+                host: cache.redis
+                sentinels:
+                - host: s1.cache.redis
+                  port: 26379
+                - host: s2.cache.redis
+                  port: 26379
+        )))
+      end
+
+      it 'sub-queue sentinels are populated' do
+        t = HelmTemplate.new(values)
+        expect(t.exit_code).to eq(0)
+        # check that it they consumed only in sub-queue
+        expect(t.dig('ConfigMap/test-webservice','data','resque.yml.erb')).not_to include("sentinels:")
+        expect(t.dig('ConfigMap/test-webservice','data','redis.cache.yml.erb')).to include("sentinels:")
+        expect(t.dig('ConfigMap/test-webservice','data','redis.cache.yml.erb')).to include("s1.cache.redis")
+      end
+    end
+
+    context 'When sentinelAuth is enabled and an instance has no Sentinels' do
+      let(:values) do
+        default_values.deep_merge(YAML.safe_load(%(
+          global:
+            redis:
+              host: resque.redis
+              port: 6379
+              sentinels:
+              - host: s1.resque.redis
+                port: 26379
+              sentinelAuth:
+                enabled: true
+                secret: gitlab-redis
+                key: sentinel
+              cache:
+                host: cache.redis
+        )))
+      end
+
+      it 'only emits sentinel_password for instances that render sentinels' do
+        t = HelmTemplate.new(values)
+        expect(t.exit_code).to eq(0)
+        # The Sentinel-backed main instance gets both sentinels and the password.
+        expect(t.dig('ConfigMap/test-webservice','data','resque.yml.erb')).to include("sentinels:")
+        expect(t.dig('ConfigMap/test-webservice','data','resque.yml.erb')).to include("sentinel_password:")
+        # The Sentinel-less cache instance gets neither. Emitting sentinel_password
+        # without sentinels breaks Rails boot. See
+        # https://gitlab.com/gitlab-org/charts/gitlab/-/issues/6651.
+        expect(t.dig('ConfigMap/test-webservice','data','redis.cache.yml.erb')).not_to include("sentinels:")
+        expect(t.dig('ConfigMap/test-webservice','data','redis.cache.yml.erb')).not_to include("sentinel_password:")
+      end
+    end
+
+    context 'When Sentinels have TLS enabled via ssl flag' do
+      let(:values) do
+        default_values.deep_merge(YAML.safe_load(%(
+          global:
+            redis:
+              host: resque.redis
+              port: 6379
+              sentinels:
+              - host: s1.resque.redis
+                port: 26379
+                ssl: true
+              - host: s2.resque.redis
+                port: 26379
+                ssl: true
+              cache:
+                host: cache.redis
+                sentinels:
+                - host: s1.cache.redis
+                  port: 26379
+                  ssl: false
+                - host: s2.cache.redis
+                  port: 26379
+                  ssl: false
+        )))
+      end
+
+      it 'renders sentinels with ssl flag in YAML' do
+        t = HelmTemplate.new(values)
+        expect(t.exit_code).to eq(0)
+        # check that global sentinels include ssl: true
+        expect(t.dig('ConfigMap/test-webservice','data','resque.yml.erb')).to include("ssl: true")
+        expect(t.dig('ConfigMap/test-webservice','data','resque.yml.erb')).to include("s1.resque.redis")
+        expect(t.dig('ConfigMap/test-webservice','data','resque.yml.erb')).to include("s2.resque.redis")
+        # check that cache sentinels to omit ssl flag
+        expect(t.dig('ConfigMap/test-webservice','data','redis.cache.yml.erb')).not_to include("ssl:")
+        expect(t.dig('ConfigMap/test-webservice','data','redis.cache.yml.erb')).to include("s1.cache.redis")
+        expect(t.dig('ConfigMap/test-webservice','data','redis.cache.yml.erb')).to include("s2.cache.redis")
+      end
+    end
+
+    context 'When Sentinels have TLS enabled via sentinelTLS' do
+      let(:values) do
+        default_values.deep_merge(YAML.safe_load(%(
+          global:
+            redis:
+              host: resque.redis
+              port: 6379
+              scheme: rediss
+              redisTLS:
+                caFile:
+                  secret: redis-ca
+                  key: ca.crt
+              sentinels:
+              - host: s1.resque.redis
+                port: 26379
+              - host: s2.resque.redis
+                port: 26379
+              sentinelTLS:
+                enabled: true
+                caFile:
+                  secret: sentinel-ca
+                  key: ca.crt
+              cache:
+                host: cache.redis
+                sentinels:
+                - host: s1.cache.redis
+                  port: 26379
+                - host: s2.cache.redis
+                  port: 26379
+                sentinelTLS:
+                  enabled: true
+                  cert:
+                    secret: redis-sentinel
+                    key: cert
+                  key:
+                    secret: redis-sentinel
+                    key: key
+                  caFile:
+                    secret: sentinel-ca
+                    key: ca.crt
+        )))
+      end
+
+      it 'renders Sentinels with ssl_params in YAML' do
+        t = HelmTemplate.new(values)
+        expect(t.exit_code).to eq(0)
+        # check that global sentinels include ssl and ssl_params
+        expect(t.dig('ConfigMap/test-webservice','data','resque.yml.erb')).to include("ssl: true")
+        expect(t.dig('ConfigMap/test-webservice','data','resque.yml.erb')).to include("ssl_params:")
+        expect(t.dig('ConfigMap/test-webservice','data','resque.yml.erb')).to include("ca_file: /etc/gitlab/redis-sentinel/ca.crt")
+        expect(t.dig('ConfigMap/test-webservice','data','resque.yml.erb')).to include("s1.resque.redis")
+        # check that cache sentinels include ssl_params with cert and key
+        expect(t.dig('ConfigMap/test-webservice','data','redis.cache.yml.erb')).to include("ssl: true")
+        expect(t.dig('ConfigMap/test-webservice','data','redis.cache.yml.erb')).to include("ssl_params:")
+        expect(t.dig('ConfigMap/test-webservice','data','redis.cache.yml.erb')).to include("cert: /etc/gitlab/redis-sentinel/cert")
+        expect(t.dig('ConfigMap/test-webservice','data','redis.cache.yml.erb')).to include("key: /etc/gitlab/redis-sentinel/key")
+        expect(t.dig('ConfigMap/test-webservice','data','redis.cache.yml.erb')).to include("ca_file: /etc/gitlab/redis-sentinel/ca.crt")
+        expect(t.dig('ConfigMap/test-webservice','data','redis.cache.yml.erb')).to include("s1.cache.redis")
+      end
+    end
+
+    context 'When Sentinels have mixed TLS settings' do
+      let(:values) do
+        default_values.deep_merge(YAML.safe_load(%(
+          global:
+            redis:
+              host: resque.redis
+              port: 6379
+              sentinels:
+              - host: s1.resque.redis
+                port: 26379
+                ssl: true
+              - host: s2.resque.redis
+                port: 26379
+                ssl: false
+        )))
+      end
+
+      it 'fails validation' do
+        t = HelmTemplate.new(values)
+        expect(t.exit_code).not_to eq(0)
+        expect(t.stderr).to include('All Sentinel entries must have the same SSL setting')
+      end
+    end
+  end
+
+  describe 'Redis Cluster' do
+    context 'When only nested redis defines cluster' do
+      let(:values) do
+        default_values.deep_merge(YAML.safe_load(%(
+          global:
+            redis:
+              host: resque.redis
+              cache:
+                host: cache.redis
+                sentinels:
+                - host: s1.cache.redis
+                - host: s2.cache.redis
+              clusterCache:
+                cluster:
+                - host: s1.cluster-cache.redis
+                - host: s2.cluster-cache.redis
+        )))
+      end
+
+      it 'Only nested redis cluster is populated' do
+        t = HelmTemplate.new(values)
+        expect(t.exit_code).to eq(0)
+        expect(t.dig('ConfigMap/test-webservice','data','redis.cache.yml.erb')).to include("sentinels:")
+        expect(t.dig('ConfigMap/test-webservice','data','redis.cache.yml.erb')).to include("s1.cache.redis")
+        expect(t.dig('ConfigMap/test-webservice','data','redis.cluster_cache.yml.erb')).to include("cluster:")
+        expect(t.dig('ConfigMap/test-webservice','data','redis.cluster_cache.yml.erb')).to include("s1.cluster-cache.redis")
+      end
+    end
+
+    context 'When only nested redis defines cluster, user, and password' do
+      let(:values) do
+        default_values.deep_merge(YAML.safe_load(%(
+          global:
+            redis:
+              host: resque.redis
+              auth:
+                enabled: false
+              clusterCache:
+                user: cluster-cache-user
+                password:
+                  enabled: true
+                cluster:
+                - host: s1.cluster-cache.redis
+                - host: s2.cluster-cache.redis
+        )))
+      end
+
+      it 'Only nested redis cluster is populated' do
+        t = HelmTemplate.new(values)
+        expect(t.exit_code).to eq(0)
+        expect(t.dig('ConfigMap/test-webservice','data','resque.yml.erb')).not_to include("cluster-cache-user")
+        expect(t.dig('ConfigMap/test-webservice','data','resque.yml.erb')).not_to include("redis/redis-password")
+        expect(t.dig('ConfigMap/test-webservice','data','redis.cluster_cache.yml.erb')).to include("cluster:")
+        expect(t.dig('ConfigMap/test-webservice','data','redis.cluster_cache.yml.erb')).to include("s1.cluster-cache.redis")
+        expect(t.dig('ConfigMap/test-webservice','data','redis.cluster_cache.yml.erb')).to include("cluster-cache-user")
+        expect(t.dig('ConfigMap/test-webservice','data','redis.cluster_cache.yml.erb')).to include("redis/clusterCache-password")
+      end
+    end
+
+    context 'When timeouts are defined' do
+      let(:values) do
+        default_values.deep_merge(YAML.safe_load(%(
+          global:
+            redis:
+              connectTimeout: 3
+              readTimeout: 4
+              writeTimeout: 5
+              host: resque.redis
+              auth:
+                enabled: false
+              clusterCache:
+                user: cluster-cache-user
+                password:
+                  enabled: true
+                cluster:
+                - host: s1.cluster-cache.redis
+                - host: s2.cluster-cache.redis
+        )))
+      end
+
+      let(:redis_cluster_yml_erb) { template.dig('ConfigMap/test-webservice', 'data', 'redis.cluster_cache.yml.erb') }
+      let(:redis_cluster_yml) { render_erb(redis_cluster_yml_erb) }
+
+      it 'timeouts are populated' do
+        expect(template.exit_code).to eq(0), "Unexpected error code #{template.exit_code} -- #{template.stderr}"
+        expect(redis_cluster_yml.dig('production', 'connect_timeout')).to eq(3)
+        expect(redis_cluster_yml.dig('production', 'read_timeout')).to eq(4)
+        expect(redis_cluster_yml.dig('production', 'write_timeout')).to eq(5)
+      end
+    end
+
+    context 'When top level user and password are defined' do
+      let(:values) do
+        default_values.deep_merge(YAML.safe_load(%(
+          global:
+            redis:
+              host: resque.redis
+              user: resque-user
+              auth:
+                enabled: true
+              clusterCache:
+                cluster:
+                - host: s1.cluster-cache.redis
+                - host: s2.cluster-cache.redis
+        )))
+      end
+
+      it 'No values are inherited by nested redis cluster' do
+        t = HelmTemplate.new(values)
+        expect(t.exit_code).to eq(0)
+        expect(t.dig('ConfigMap/test-webservice','data','resque.yml.erb')).to include("resque-user")
+        expect(t.dig('ConfigMap/test-webservice','data','resque.yml.erb')).to include("redis/redis-password")
+        expect(t.dig('ConfigMap/test-webservice','data','redis.cluster_cache.yml.erb')).to include("cluster:")
+        expect(t.dig('ConfigMap/test-webservice','data','redis.cluster_cache.yml.erb')).to include("s1.cluster-cache.redis")
+        expect(t.dig('ConfigMap/test-webservice','data','redis.cluster_cache.yml.erb')).not_to include("resque-user")
+        expect(t.dig('ConfigMap/test-webservice','data','redis.cluster_cache.yml.erb')).not_to include("redis/redis-password")
+        expect(t.dig('ConfigMap/test-webservice','data','redis.cluster_cache.yml.erb')).not_to include("redis/cluster-cache-password")
+      end
+    end
+  end
+
+  describe 'Redis and Sentinel TLS' do
+    context 'when both Redis TLS and Sentinel TLS are enabled' do
+      let(:values) do
+        default_values.deep_merge(
+          YAML.safe_load(%(
+            global:
+              redis:
+                scheme: rediss
+                host: global.host
+                redisTLS:
+                  caFile:
+                    secret: redis-ca
+                    key: ca.crt
+                  cert:
+                    secret: redis-cert
+                    key: cert
+                  key:
+                    secret: redis-key
+                    key: key
+                sentinels:
+                - host: sentinel1.example.com
+                  port: 26379
+                - host: sentinel2.example.com
+                  port: 26379
+                sentinelTLS:
+                  enabled: true
+                  caFile:
+                    secret: sentinel-ca
+                    key: ca.crt
+                  cert:
+                    secret: sentinel-cert
+                    key: cert
+                  key:
+                    secret: sentinel-key
+                    key: key
+          ))
+        )
+      end
+
+      def render_erb_with_files(raw_template, files)
+        yaml = RuntimeTemplate.erb(raw_template: raw_template, files: files)
+        YAML.safe_load(yaml, aliases: true)
+      end
+
+      it 'renders resque.yml.erb with Redis TLS configuration' do
+        expect(template.exit_code).to eq(0), "Unexpected error code #{template.exit_code} -- #{template.stderr}"
+
+        mock_files = RuntimeTemplate.mock_files.merge({
+          '/etc/gitlab/redis/ca.crt' => 'mock-redis-ca',
+          '/etc/gitlab/redis/cert' => 'mock-redis-cert',
+          '/etc/gitlab/redis/key' => 'mock-redis-key',
+          '/etc/gitlab/redis-sentinel/ca.crt' => 'mock-sentinel-ca',
+          '/etc/gitlab/redis-sentinel/cert' => 'mock-sentinel-cert',
+          '/etc/gitlab/redis-sentinel/key' => 'mock-sentinel-key'
+        })
+
+        resque_yml_erb = template.dig('ConfigMap/test-webservice', 'data', 'resque.yml.erb')
+        resque_yml = render_erb_with_files(resque_yml_erb, mock_files)
+
+        # Verify the YAML was rendered successfully
+        expect(resque_yml).to be_a(Hash)
+        expect(resque_yml).to have_key('production')
+
+        # Verify Redis configuration exists and has TLS settings
+        production_config = resque_yml['production']
+        expect(production_config['url']).to include('rediss://')
+        expect(production_config['url']).to include('global.host')
+        expect(production_config).to have_key('ssl_params')
+        expect(production_config['ssl_params']).to be_a(Hash)
+        expect(production_config['ssl_params']['ca_file']).to include('/etc/gitlab/redis/ca.crt')
+        expect(production_config['ssl_params']['cert']).to include('/etc/gitlab/redis/cert')
+        expect(production_config['ssl_params']['key']).to include('/etc/gitlab/redis/key')
+      end
+
+      it 'renders resque.yml.erb with Sentinel TLS configuration' do
+        expect(template.exit_code).to eq(0), "Unexpected error code #{template.exit_code} -- #{template.stderr}"
+
+        mock_files = RuntimeTemplate.mock_files.merge({
+          '/etc/gitlab/redis/ca.crt' => 'mock-redis-ca',
+          '/etc/gitlab/redis/cert' => 'mock-redis-cert',
+          '/etc/gitlab/redis/key' => 'mock-redis-key',
+          '/etc/gitlab/redis-sentinel/ca.crt' => 'mock-sentinel-ca',
+          '/etc/gitlab/redis-sentinel/cert' => 'mock-sentinel-cert',
+          '/etc/gitlab/redis-sentinel/key' => 'mock-sentinel-key'
+        })
+
+        resque_yml_erb = template.dig('ConfigMap/test-webservice', 'data', 'resque.yml.erb')
+        resque_yml = render_erb_with_files(resque_yml_erb, mock_files)
+
+        # Verify the YAML was rendered successfully
+        expect(resque_yml).to be_a(Hash)
+        expect(resque_yml).to have_key('production')
+
+        production_config = resque_yml['production']
+
+        # Verify Sentinel configuration
+        expect(production_config).to have_key('sentinels')
+        expect(production_config['sentinels']).to be_an(Array)
+        expect(production_config['sentinels'].length).to eq(2)
+
+        production_config['sentinels'].each do |sentinel|
+          expect(sentinel['ssl']).to be(true)
+          expect(sentinel['ssl_params']).to be_a(Hash)
+          expect(sentinel['ssl_params']['ca_file']).to include('/etc/gitlab/redis-sentinel/ca.crt')
+          expect(sentinel['ssl_params']['cert']).to include('/etc/gitlab/redis-sentinel/cert')
+          expect(sentinel['ssl_params']['key']).to include('/etc/gitlab/redis-sentinel/key')
+          expect(sentinel['host']).to match(/sentinel[12]\.example\.com/)
+          expect(sentinel['port'].to_i).to eq(26379)
+        end
+      end
+    end
+  end
+end

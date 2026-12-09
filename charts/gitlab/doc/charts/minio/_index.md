@@ -1,0 +1,19 @@
+---
+stage: Developer Experience
+group: Application Lifecycle
+info: To determine the technical writer assigned to the Stage/Group associated with this page, see <https://handbook.gitlab.com/handbook/marketing/product-and-technical-marketing/technical-writing/#assignments>
+title: Using the MinIO chart for Object Storage
+redirect_to: '../../installation/migration/bundled_chart_migration.md'
+remove_date: '2027-07-31'
+ignore_in_report: true
+---
+
+<!-- markdownlint-disable -->
+
+The bundled MinIO has been [deprecated](https://docs.gitlab.com/update/deprecations/#support-for-bundled-postgresql-redis-and-minio-in-gitlab-helm-chart) and was removed in GitLab 19.0.
+[Configure external object storage](../../advanced/external-object-storage/_index.md) instead.
+
+<!-- This redirect file can be deleted after <2027-07-31>. -->
+<!-- Redirects that point to other docs in the same project expire in three months. -->
+<!-- Redirects that point to docs in a different project or site (for example, link is not relative and starts with `https:`) expire in one year. -->
+<!-- Before deletion, see: https://docs.gitlab.com/development/documentation/redirects -->

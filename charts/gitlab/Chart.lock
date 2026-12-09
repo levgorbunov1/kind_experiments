@@ -1,0 +1,45 @@
+dependencies:
+- name: gitlab
+  repository: ""
+  version: '*.*.*'
+- name: certmanager-issuer
+  repository: ""
+  version: '*.*.*'
+- name: registry
+  repository: ""
+  version: '*.*.*'
+- name: cert-manager
+  repository: oci://quay.io/jetstack/charts
+  version: v1.21.3
+- name: prometheus
+  repository: oci://ghcr.io/prometheus-community/charts
+  version: 31.0.2
+- name: gitlab-runner
+  repository: oci://registry.gitlab.com/charts/charts.gitlab.io/release
+  version: 0.94.3
+- name: nginx-ingress
+  repository: ""
+  version: '*.*.*'
+- name: nginx-ingress
+  repository: ""
+  version: '*.*.*'
+- name: gitlab-zoekt
+  repository: oci://registry.gitlab.com/charts/charts.gitlab.io/release
+  version: 4.2.1
+- name: openbao
+  repository: oci://registry.gitlab.com/charts/charts.gitlab.io/release
+  version: 1.2.5
+- name: traefik
+  repository: https://helm.traefik.io/traefik
+  version: 10.19.4
+- name: kubernetes-ingress
+  repository: https://haproxytech.github.io/helm-charts
+  version: 1.39.4
+- name: gateway-helm
+  repository: oci://registry-1.docker.io/envoyproxy
+  version: 1.10.0
+- name: ai-gateway
+  repository: https://gitlab.com/api/v4/projects/gitlab-org%2fcharts%2fai-gateway-helm-chart/packages/helm/devel
+  version: 0.16.1
+digest: sha256:b1893c8f6a616239ac4ac233c1c3d87c61baeaabb1fa69ec16414c97dce3bdbb
+generated: "2026-12-03T22:08:11.804180359Z"

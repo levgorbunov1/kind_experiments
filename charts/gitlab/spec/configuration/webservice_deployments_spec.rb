@@ -1,0 +1,1152 @@
+require 'spec_helper'
+require 'helm_template_helper'
+require 'yaml'
+require 'hash_deep_merge'
+
+describe 'Webservice Deployments configuration' do
+  def item_key(kind, name)
+    "#{kind}/test-webservice-#{name}"
+  end
+
+  def env_value(name, value)
+    { 'name' => name, 'value' => value.to_s }
+  end
+
+  let(:default_values) do
+    HelmTemplate.defaults
+  end
+
+  context 'When customer provides additional labels' do
+    let(:values) do
+      default_values.deep_merge(YAML.safe_load(%(
+        global:
+          ingress:
+            enabled: true
+          appConfig:
+            smartcard:
+              enabled: true
+          common:
+            labels:
+              global: true
+              foo: global
+          pod:
+            labels:
+              global_pod: true
+              foo: global_pod
+          service:
+            labels:
+              global_service: true
+              foo: global_service
+        gitlab:
+          webservice:
+            common:
+              labels:
+                global: webservice
+                ws_common: true
+                foo: webservice-common
+                webservice: webservice
+            networkpolicy:
+              enabled: true
+            podLabels:
+              foo: webservice_pod
+              ws_pod: true
+              global: pod
+            serviceAccount:
+              create: true
+              enabled: true
+            serviceLabels:
+              foo: webservice_service
+              ws_service: true
+              global: service
+      )))
+    end
+
+    let(:web_deployment) do
+      YAML.safe_load(%(
+        gitlab:
+          webservice:
+            deployments:
+              web:
+                ingress:
+                  path: /
+                common:
+                  labels:
+                    web_common: true
+                    foo: web-common
+                pod:
+                  labels:
+                    web_pod: true
+                    foo: web-pod
+      )).deep_merge(values)
+    end
+
+    let(:gateway_api_values) do
+      YAML.safe_load(%(
+        nginx-ingress:
+          enabled: false
+        nginx-ingress-geo:
+          enabled: false
+
+        global:
+          appConfig:
+            smartcard:
+              enabled: true
+          gatewayApi:
+            enabled: true
+            installEnvoy: true
+          geo:
+            enabled: true
+            role: primary
+            gatewayApi:
+              additionalHostname: geo.example.com
+          psql:
+            host: psql.example.com
+            password:
+              secret: geo-psql-password
+      )).deep_merge(values)
+    end
+
+    let(:gateway_api_objects) do
+      [
+        'HTTPRoute/test-gitlab',
+        'BackendTrafficPolicy/test-webservice-btp',
+        'ClientTrafficPolicy/test-webservice-ctp',
+        'ClientTrafficPolicy/test-webservice-ctp-geo',
+        'ClientTrafficPolicy/test-webservice-ctp-smartcard'
+      ]
+    end
+
+    it 'Populates the additional labels in the expected manner on the default deployment' do
+      t = HelmTemplate.new(values)
+      expect(t.exit_code).to eq(0), "Unexpected error code #{t.exit_code} -- #{t.stderr}"
+      expect(t.labels('ConfigMap/test-webservice')).to include('global' => 'webservice')
+      expect(t.labels('ConfigMap/test-webservice')).to include('webservice' => 'webservice')
+      expect(t.labels('ConfigMap/test-webservice')).not_to include('global' => 'global')
+
+      expect(t.labels('Deployment/test-webservice-default')).to include('foo' => 'webservice-common')
+      expect(t.labels('Deployment/test-webservice-default')).to include('global' => 'webservice')
+      expect(t.labels('Deployment/test-webservice-default')).not_to include('global' => 'global')
+
+      expect(t.template_labels('Deployment/test-webservice-default')).to include('global' => 'webservice')
+      expect(t.template_labels('Deployment/test-webservice-default')).to include('global_pod' => 'true')
+      expect(t.template_labels('Deployment/test-webservice-default')).to include('ws_pod' => 'true')
+
+      expect(t.labels('Ingress/test-webservice-default')).to include('global' => 'webservice')
+      expect(t.labels('Ingress/test-webservice-default-smartcard')).to include('global' => 'webservice')
+
+      expect(t.labels('Service/test-webservice-default')).to include('global' => 'webservice')
+      expect(t.labels('Service/test-webservice-default')).to include('global_service' => 'true')
+      expect(t.labels('Service/test-webservice-default')).to include('ws_service' => 'true')
+      expect(t.labels('Service/test-webservice-default')).to include('webservice' => 'webservice')
+      expect(t.labels('Service/test-webservice-default')).not_to include('global' => 'global')
+
+      expect(t.labels('ServiceAccount/test-webservice')).to include('global' => 'webservice')
+
+      expect(t.labels('HorizontalPodAutoscaler/test-webservice-default')).to include('global' => 'webservice')
+
+      expect(t.labels('NetworkPolicy/test-webservice-v1')).to include('global' => 'webservice')
+
+      expect(t.labels('PodDisruptionBudget/test-webservice-default')).to include('global' => 'webservice')
+    end
+
+    it 'Populates the additional labels on Gateway API objects' do
+      t = HelmTemplate.new(gateway_api_values)
+      expect(t.exit_code).to eq(0), "Unexpected error code #{t.exit_code} -- #{t.stderr}"
+
+      aggregate_failures do
+        gateway_api_objects.each do |key|
+          expect(t.labels(key)).to include('foo' => 'webservice-common')
+          expect(t.labels(key)).to include('global' => 'webservice')
+          expect(t.labels(key)).to include('ws_common' => 'true')
+          expect(t.labels(key)).to include('webservice' => 'webservice')
+          expect(t.labels(key)).not_to include('foo' => 'global')
+          expect(t.labels(key)).not_to include('global' => 'true')
+        end
+      end
+    end
+
+    it 'Populates the additional labels on on all objects per deployment' do
+      t = HelmTemplate.new(web_deployment)
+      expect(t.exit_code).to eq(0), "Unexpected error code #{t.exit_code} -- #{t.stderr}"
+
+      expect(t.labels('Deployment/test-webservice-web')).to include('foo' => 'web-common')
+      expect(t.labels('Deployment/test-webservice-web')).to include('web_common' => 'true')
+      expect(t.labels('Deployment/test-webservice-web')).to include('ws_common' => 'true')
+      expect(t.labels('Deployment/test-webservice-web')).to include('global' => 'webservice')
+      expect(t.labels('Deployment/test-webservice-web')).to include('webservice' => 'webservice')
+
+      expect(t.labels('Deployment/test-webservice-web')).not_to include('foo' => 'webservice-common')
+      expect(t.labels('Deployment/test-webservice-web')).not_to include('foo' => 'global-pod')
+      expect(t.labels('Deployment/test-webservice-web')).not_to include('web_pod' => 'true')
+      expect(t.labels('Deployment/test-webservice-web')).not_to include('foo' => 'web-pod')
+      expect(t.labels('Deployment/test-webservice-web')).not_to include('foo' => 'webservice_service')
+      expect(t.labels('Deployment/test-webservice-web')).not_to include('ws_service' => 'true')
+      expect(t.labels('Deployment/test-webservice-web')).not_to include('ws_pod' => 'true')
+      expect(t.labels('Deployment/test-webservice-web')).not_to include('global' => 'service')
+      expect(t.labels('Deployment/test-webservice-web')).not_to include('global' => 'pod')
+      expect(t.labels('Deployment/test-webservice-web')).not_to include('global_pod' => 'true')
+      expect(t.labels('Deployment/test-webservice-web')).not_to include('global_service' => 'true')
+      expect(t.labels('Deployment/test-webservice-web')).not_to include('foo' => 'global_service')
+
+      expect(t.template_labels('Deployment/test-webservice-web')).to include('foo' => 'web-pod')
+      expect(t.template_labels('Deployment/test-webservice-web')).to include('web_pod' => 'true')
+      expect(t.template_labels('Deployment/test-webservice-web')).to include('web_common' => 'true')
+      expect(t.template_labels('Deployment/test-webservice-web')).to include('ws_common' => 'true')
+      expect(t.template_labels('Deployment/test-webservice-web')).to include('global' => 'webservice')
+      expect(t.template_labels('Deployment/test-webservice-web')).to include('webservice' => 'webservice')
+      expect(t.template_labels('Deployment/test-webservice-web')).not_to include('foo' => 'webservice_pod')
+
+      expect(t.labels('Ingress/test-webservice-web')).to include('foo' => 'web-common')
+      expect(t.labels('Ingress/test-webservice-web')).to include('web_common' => 'true')
+      expect(t.labels('Ingress/test-webservice-web')).to include('ws_common' => 'true')
+      expect(t.labels('Ingress/test-webservice-web')).to include('global' => 'webservice')
+      expect(t.labels('Ingress/test-webservice-web')).to include('webservice' => 'webservice')
+
+      expect(t.labels('Service/test-webservice-web')).to include('foo' => 'web-common')
+      expect(t.labels('Service/test-webservice-web')).to include('ws_service' => 'true')
+      expect(t.labels('Service/test-webservice-web')).to include('web_common' => 'true')
+      expect(t.labels('Service/test-webservice-web')).to include('ws_common' => 'true')
+      expect(t.labels('Service/test-webservice-web')).to include('global' => 'webservice')
+      expect(t.labels('Service/test-webservice-web')).to include('webservice' => 'webservice')
+      expect(t.labels('Service/test-webservice-web')).not_to include('foo' => 'global-pod')
+      expect(t.labels('Service/test-webservice-web')).not_to include('foo' => 'webservice_service')
+      expect(t.labels('Service/test-webservice-web')).not_to include('global' => 'service')
+
+      expect(t.labels('HorizontalPodAutoscaler/test-webservice-web')).to include('foo' => 'web-common')
+
+      expect(t.labels('PodDisruptionBudget/test-webservice-web')).to include('foo' => 'web-common')
+    end
+  end
+
+  context 'gitlab.webservice.deployments not set' do
+    let(:chart_defaults) { HelmTemplate.new(default_values) }
+
+    it 'templates successfully' do
+      expect(chart_defaults.exit_code).to eq(0)
+    end
+
+    it 'creates only Deployment/test-webservice-default' do
+      expect(chart_defaults.dig(item_key('Deployment', 'default'))).to be_truthy
+      expect(chart_defaults.dig(item_key('Deployment', 'other'))).to be_falsey
+    end
+
+    it 'creates a default set of volume mounts' do
+      volumes = chart_defaults.dig('Deployment/test-webservice-default', 'spec', 'template', 'spec', 'volumes')
+
+      expect(volumes).to include({ 'name' => 'shared-tmp', 'emptyDir' => {} })
+      expect(volumes).to include({ 'name' => 'shared-upload-directory', 'emptyDir' => {} })
+    end
+  end
+
+  context 'gitlab.webservice.deployments has entries' do
+    let(:deployments_values) do
+      default_values.deep_merge(YAML.safe_load(%(
+      gitlab:
+        webservice:
+          ingress:
+            enabled: true
+          deployments:
+            default:
+              ingress:
+                path: /
+            api:
+              ingress:
+                path: /api
+            internal:
+               ingress:
+                  path:
+      )))
+    end
+
+    let(:chart_deployments) { HelmTemplate.new(deployments_values) }
+
+    it 'creates resources expected for 3 entries, one without an Ingress' do
+      expect(chart_deployments.exit_code).to eq(0)
+
+      items = chart_deployments.resources_by_kind('Deployment').select { |key, _| key.start_with? "Deployment/test-webservice-" }
+      expect(items.length).to eq(3)
+      expect(items.dig(item_key('Deployment', 'default'))).to be_truthy
+      expect(items.dig(item_key('Deployment', 'api'))).to be_truthy
+      expect(items.dig(item_key('Deployment', 'internal'))).to be_truthy
+
+      items = chart_deployments.resources_by_kind('PodDisruptionBudget').select { |key, _| key.start_with? "PodDisruptionBudget/test-webservice-" }
+      expect(items.length).to eq(3)
+      expect(items.dig(item_key('PodDisruptionBudget', 'default'))).to be_truthy
+      expect(items.dig(item_key('PodDisruptionBudget', 'api'))).to be_truthy
+      expect(items.dig(item_key('PodDisruptionBudget', 'internal'))).to be_truthy
+
+      items = chart_deployments.resources_by_kind('HorizontalPodAutoscaler').select { |key, _| key.start_with? "HorizontalPodAutoscaler/test-webservice-" }
+      expect(items.length).to eq(3)
+      expect(items.dig(item_key('HorizontalPodAutoscaler', 'default'))).to be_truthy
+      expect(items.dig(item_key('HorizontalPodAutoscaler', 'api'))).to be_truthy
+      expect(items.dig(item_key('HorizontalPodAutoscaler', 'internal'))).to be_truthy
+
+      items = chart_deployments.resources_by_kind('Service').select { |key, _| key.start_with? "Service/test-webservice-" }
+      expect(items.length).to eq(3)
+      expect(items.dig(item_key('Service', 'default'))).to be_truthy
+      expect(items.dig(item_key('Service', 'api'))).to be_truthy
+      expect(items.dig(item_key('Service', 'internal'))).to be_truthy
+
+      items = chart_deployments.resources_by_kind('Ingress').select { |key, _| key.start_with? "Ingress/test-webservice-" }
+      expect(items.length).to eq(2)
+      expect(items.dig(item_key('Ingress', 'default'))).to be_truthy
+      expect(items.dig(item_key('Ingress', 'api'))).to be_truthy
+
+      items = chart_deployments.resources_by_kind('ConfigMap').select { |key, _| key.start_with? "ConfigMap/test-webservice" }
+      expect(items.length).to eq(2)
+      expect(items.dig('ConfigMap/test-webservice')).to be_truthy
+      expect(items.dig(item_key('ConfigMap', 'tests'))).to be_truthy
+    end
+
+    it 'sets preStop hooks' do
+      webservice = chart_deployments.find_container(item_key('Deployment', 'default'), 'webservice')
+      expect(webservice.dig('lifecycle', 'preStop', 'exec', 'command')).to eq(["/usr/bin/env", "ruby", "-e", 'Process.kill("INT", 1)'])
+
+      workhorse = chart_deployments.find_container(item_key('Deployment', 'default'), 'gitlab-workhorse')
+      expect(workhorse.dig('lifecycle', 'preStop')).to eq({ 'sleep' => { 'seconds' => 10 } })
+    end
+
+    context 'extraEnv configuration for deployments' do
+      let(:extra_env_values) do
+        default_values.deep_merge(YAML.safe_load(%(
+        global:
+          extraEnv:
+            GLOBAL_VAR: "global_value"
+        gitlab:
+          webservice:
+            extraEnv:
+              WEBSERVICE_VAR: "webservice_value"
+            deployments:
+              default:
+                ingress:
+                  path: /
+                extraEnv:
+                  DEPLOYMENT_VAR: "default_deployment_value"
+                  WEBSERVICE_VAR: "overridden_webservice_value"
+              api:
+                ingress:
+                  path: /api
+                extraEnv:
+                  API_SPECIFIC_VAR: "api_value"
+                  GODEBUG: "foo=bar"
+        )))
+      end
+
+      let(:chart_extra_env) { HelmTemplate.new(extra_env_values) }
+
+      it 'properly inherits and merges extraEnv variables across deployment levels' do
+        expect(chart_extra_env.exit_code).to eq(0)
+
+        # Test default deployment - should have global, webservice (overridden), and deployment-specific vars
+        default_env = chart_extra_env.env(item_key('Deployment', 'default'), 'webservice')
+        expect(default_env).to include(env_value('GLOBAL_VAR', 'global_value'))
+        expect(default_env).to include(env_value('WEBSERVICE_VAR', 'overridden_webservice_value'))
+        expect(default_env).to include(env_value('DEPLOYMENT_VAR', 'default_deployment_value'))
+
+        # Test api deployment - should have global, webservice, and api-specific vars
+        api_env = chart_extra_env.env(item_key('Deployment', 'api'), 'webservice')
+        expect(api_env).to include(env_value('GLOBAL_VAR', 'global_value'))
+        expect(api_env).to include(env_value('WEBSERVICE_VAR', 'webservice_value'))
+        expect(api_env).to include(env_value('API_SPECIFIC_VAR', 'api_value'))
+        expect(api_env).not_to include(env_value('DEPLOYMENT_VAR', 'default_deployment_value'))
+        expect(api_env).not_to include(env_value('API_SPECIFIC_VAR', 'default_deployment_value'))
+
+        # Test GODEBUG is not set without deployment overrides
+        default_workhorse_env = chart_extra_env.env(item_key('Deployment', 'default'), 'gitlab-workhorse')
+        expect(default_workhorse_env.map { |e| e['name'] }).not_to include('GODEBUG')
+
+        # Test GODEBUG is set on api deployment
+        api_workhorse_env = chart_extra_env.env(item_key('Deployment', 'api'), 'gitlab-workhorse')
+        expect(api_workhorse_env).to include(env_value('GODEBUG', 'foo=bar'))
+      end
+    end
+  end
+
+  context 'deployments datamodel' do
+    let(:test_values) do
+      default_values.deep_merge(YAML.safe_load(%(
+      gitlab:
+        webservice:
+          deployments:
+            test:
+              ingress:
+                path: /
+      )))
+    end
+
+    let(:datamodel) { HelmTemplate.new(test_values) }
+
+    context 'when no Ingress has "path: /"' do
+      let(:test_values) do
+        default_values.deep_merge(YAML.safe_load(%(
+        gitlab:
+          webservice:
+            ingress:
+              enabled: true
+            deployments:
+              test:
+                ingress:
+                  path:
+        )))
+      end
+
+      it 'template fails' do
+        expect(datamodel.exit_code).not_to eq(0)
+      end
+    end
+
+    context 'value inheritance and merging' do
+      let(:test_values) do
+        default_values.deep_merge(YAML.safe_load(%(
+        global:
+          extraEnv:
+            GLOBAL: present
+          extraEnvFrom:
+            SECRETGLOBAL:
+              secretKeyRef:
+                key: "secretPresent"
+                name: "secretPresent"
+        gitlab:
+          webservice:
+            # "base" configuration
+            minReplicas: 1
+            maxReplicas: 2
+            puma:
+              disableWorkerKiller: true
+            pdb:
+              maxUnavailable: 0
+            deployment:
+              annotations:
+                some: "thing"
+            serviceLabels:
+              some: "thing"
+            podLabels:
+              some: "thing"
+            ingress:
+              annotations:
+                some: "thing"
+            nodeSelector:
+              workload: "webservice"
+            tolerations:
+              - key: "node_label"
+                operator: "Equal"
+                value: "true"
+                effect: "NoSchedule"
+            extraEnv:
+              CHART: "present"
+            extraEnvFrom:
+              SECRETCHART:
+                secretKeyRef:
+                  key: "secretPresent"
+                  name: "secretPresent"
+            # individual configurations
+            deployments:
+              a:
+                ingress:
+                  path: /
+                deployment:
+                  annotations:
+                    thing: "one"
+                nodeSelector: # disable nodeSelector
+                tolerations: null # disable tolerations
+                sshHostKeys:
+                  mount: true
+              b:
+                puma:
+                  threads:
+                    min: 3
+                hpa:
+                  minReplicas: 10
+                  maxReplicas: 20
+                nodeSelector: # replace nodeSelector
+                  section: "b"
+                tolerations: # specify tolerations
+                  - key: "node_label"
+                    operator: "Equal"
+                    value: "true"
+                    effect: "NoExecute"
+                extraEnv:
+                  DEPLOYMENT: "b"
+                extraEnvFrom:
+                  SECRETDEPLOYMENT:
+                    secretKeyRef:
+                      key: "secretB"
+                      name: "secretB"
+                sshHostKeys:
+                  mount: true
+                  mountName: ssh-host-keys-b
+                  types:
+                  - dsa
+              c:
+                puma:
+                  threads:
+                    min: 2
+                    max: 8
+                  workerMaxMemory: 2048
+                  disableWorkerKiller: false
+                extraEnv:
+                  DEPLOYMENT: "c"
+                  CHART: "overridden"
+                extraEnvFrom:
+                  SECRETDEPLOYMENT:
+                    secretKeyRef:
+                      key: "secretC"
+                      name: "secretC"
+                  SECRETCHART:
+                    secretKeyRef:
+                      key: "SecretOverridden"
+                      name: "SecretOverridden"
+        )))
+      end
+
+      it 'templates successfully' do
+        expect(datamodel.exit_code).to eq(0)
+      end
+
+      context 'Puma settings' do
+        it 'override only those set (int, string, bool)' do
+          env_1 = datamodel.env(item_key('Deployment', 'a'), 'webservice')
+          env_2 = datamodel.env(item_key('Deployment', 'b'), 'webservice')
+          env_3 = datamodel.env(item_key('Deployment', 'c'), 'webservice')
+
+          expect(env_1).to include(env_value('PUMA_THREADS_MIN', 4))
+          expect(env_2).to include(env_value('PUMA_THREADS_MIN', 3))
+          expect(env_3).to include(env_value('PUMA_THREADS_MIN', 2))
+
+          expect(env_1).to include(env_value('PUMA_THREADS_MAX', 4))
+          expect(env_2).to include(env_value('PUMA_THREADS_MAX', 4))
+          expect(env_3).to include(env_value('PUMA_THREADS_MAX', 8))
+
+          # Leave the variable out when workerMaxMemory is unset, so GitLab applies its
+          # default. Older GitLab versions read an empty value as a 0 MB limit.
+          expect(env_1).not_to include(hash_including('name' => 'PUMA_WORKER_MAX_MEMORY'))
+          expect(env_2).not_to include(hash_including('name' => 'PUMA_WORKER_MAX_MEMORY'))
+          expect(env_3).to include(env_value('PUMA_WORKER_MAX_MEMORY', 2048))
+
+          expect(env_1).to include(env_value('DISABLE_PUMA_WORKER_KILLER', true))
+          expect(env_2).to include(env_value('DISABLE_PUMA_WORKER_KILLER', true))
+          expect(env_3).to include(env_value('DISABLE_PUMA_WORKER_KILLER', false))
+        end
+      end
+
+      context 'extraEnv settings (map)' do
+        # deployment(X)/spec/template/spec/nodeSelector
+        it 'inherits when not present' do
+          env_1 = datamodel.env(item_key('Deployment', 'a'), 'webservice')
+          expect(env_1).to include(env_value('GLOBAL', 'present'))
+          expect(env_1).to include(env_value('CHART', 'present'))
+          expect(env_1).not_to include(env_value('DEPLOYMENT', 'a'))
+
+          expect(env_1).to include({ "name" => "SECRETGLOBAL", "valueFrom" => { "secretKeyRef" => { "name" => "secretPresent", "key" => "secretPresent" } } })
+          expect(env_1).to include({ "name" => "SECRETCHART", "valueFrom" => { "secretKeyRef" => { "name" => "secretPresent", "key" => "secretPresent" } } })
+          expect(env_1).not_to include({ "name" => "SECRETDEPLOYMENT", "valueFrom" => { "secretKeyRef" => { "name" => "secretA", "key" => "secretA" } } })
+        end
+
+        it 'merges when present' do
+          env_1 = datamodel.env(item_key('Deployment', 'b'), 'webservice')
+          expect(env_1).to include(env_value('GLOBAL', 'present'))
+          expect(env_1).to include(env_value('CHART', 'present'))
+          expect(env_1).to include(env_value('DEPLOYMENT', 'b'))
+
+          expect(env_1).to include({ "name" => "SECRETGLOBAL", "valueFrom" => { "secretKeyRef" => { "name" => "secretPresent", "key" => "secretPresent" } } })
+          expect(env_1).to include({ "name" => "SECRETCHART", "valueFrom" => { "secretKeyRef" => { "name" => "secretPresent", "key" => "secretPresent" } } })
+          expect(env_1).to include({ "name" => "SECRETDEPLOYMENT", "valueFrom" => { "secretKeyRef" => { "name" => "secretB", "key" => "secretB" } } })
+        end
+
+        it 'override when present' do
+          env_1 = datamodel.env(item_key('Deployment', 'c'), 'webservice')
+          expect(env_1).to include(env_value('GLOBAL', 'present'))
+          expect(env_1).to include(env_value('CHART', 'overridden'))
+          expect(env_1).to include(env_value('DEPLOYMENT', 'c'))
+
+          expect(env_1).to include({ "name" => "SECRETGLOBAL", "valueFrom" => { "secretKeyRef" => { "name" => "secretPresent", "key" => "secretPresent" } } })
+          expect(env_1).to include({ "name" => "SECRETCHART", "valueFrom" => { "secretKeyRef" => { "name" => "SecretOverridden", "key" => "SecretOverridden" } } })
+          expect(env_1).to include({ "name" => "SECRETDEPLOYMENT", "valueFrom" => { "secretKeyRef" => { "name" => "secretC", "key" => "secretC" } } })
+        end
+      end
+
+      context 'nodeSelector settings (map)' do
+        # deployment(X)/spec/template/spec/nodeSelector
+        it 'removes when nil' do
+          pod_template_spec = datamodel.dig(item_key('Deployment', 'a'), 'spec', 'template', 'spec')
+          expect(pod_template_spec['nodeSelector']).to be_falsey
+        end
+
+        it 'merges when present' do
+          pod_template_spec = datamodel.dig(item_key('Deployment', 'b'), 'spec', 'template', 'spec')
+          expect(pod_template_spec['nodeSelector']).to be_truthy
+          expect(pod_template_spec['nodeSelector']).to eql({ 'section' => 'b', 'workload' => 'webservice' })
+        end
+
+        it 'inherits when not present' do
+          expect(datamodel.exit_code).to eq(0)
+          pod_template_spec = datamodel.dig(item_key('Deployment', 'c'), 'spec', 'template', 'spec')
+
+          expect(pod_template_spec['nodeSelector']).to be_truthy
+          expect(pod_template_spec['nodeSelector']).to eql({ 'workload' => 'webservice' })
+        end
+      end
+
+      context 'toleration settings (array)' do
+        # deployment(X)/spec/template/spec/tolerations
+        it 'removes when nil' do
+          pod_template_spec = datamodel.dig(item_key('Deployment', 'a'), 'spec', 'template', 'spec')
+          expect(pod_template_spec['tolerations']).to be_falsey
+        end
+
+        it 'overwrites when present' do
+          pod_template_spec = datamodel.dig(item_key('Deployment', 'b'), 'spec', 'template', 'spec')
+          expect(pod_template_spec['tolerations']).to be_truthy
+          expect(pod_template_spec['tolerations'][0]['effect']).to eql("NoExecute")
+        end
+
+        it 'inherits when not present' do
+          expect(datamodel.exit_code).to eq(0)
+          pod_template_spec = datamodel.dig(item_key('Deployment', 'c'), 'spec', 'template', 'spec')
+
+          expect(pod_template_spec['tolerations']).to be_truthy
+          expect(pod_template_spec['tolerations'][0]['effect']).to eql("NoSchedule")
+        end
+      end
+
+      context 'sshHostKeys settings (map)' do
+        it 'adds the SSH host keys volume' do
+          volume_a = datamodel.find_volume(item_key('Deployment', 'a'), 'ssh-host-keys')
+          volume_b = datamodel.find_volume(item_key('Deployment', 'b'), 'ssh-host-keys-b')
+          volume_c = datamodel.find_volume(item_key('Deployment', 'c'), 'ssh-host-keys')
+
+          expect(volume_a).not_to be_nil
+          expect(volume_b).not_to be_nil
+          expect(volume_c).to be_nil
+        end
+
+        it 'inherits when not present' do
+          # mountName already covered in a previous case
+          volume_a = datamodel.find_volume(item_key('Deployment', 'a'), 'ssh-host-keys')
+          items_a = volume_a.dig('secret', 'items')
+
+          expect(items_a.length).to eq(4)
+        end
+
+        it 'overrides when set' do
+          # mountName override already covered in previous case
+          volume_b = datamodel.find_volume(item_key('Deployment', 'b'), 'ssh-host-keys-b')
+
+          items_b = volume_b.dig('secret', 'items')
+
+          expect(items_b.length).to eq(1)
+        end
+
+        it 'mounts the public keys for the expected deployments at the expected path' do
+          vm_a = datamodel.find_volume_mount(item_key('Deployment', 'a'), 'webservice', 'ssh-host-keys')
+          vm_b = datamodel.find_volume_mount(item_key('Deployment', 'b'), 'webservice', 'ssh-host-keys-b')
+          vm_c = datamodel.find_volume_mount(item_key('Deployment', 'c'), 'webservice', 'ssh-host-keys')
+
+          expect(vm_a).not_to be_nil
+          expect(vm_b).not_to be_nil
+          expect(vm_c).to be_nil
+
+          # the expected path is hardcoded
+          # https://gitlab.com/gitlab-org/gitlab/-/blob/81826be88622659dfa20f4ce2359660a9e51e4da/app/models/instance_configuration.rb#L7
+          expect(vm_a['mountPath']).to eq('/etc/ssh')
+          expect(vm_b['mountPath']).to eq('/etc/ssh')
+        end
+      end
+    end
+
+    context 'local ingress provider annotations' do
+      let(:deployments_values) do
+        default_values.deep_merge(YAML.safe_load(%(
+          gitlab:
+            webservice:
+              ingress:
+                enabled: true
+              deployments:
+                default:
+                  ingress:
+                    path: /
+                second:
+                  ingress:
+                    path: /second
+                    provider: second-provider
+        )))
+      end
+
+      it 'properly sets the ingress providers' do
+        t = HelmTemplate.new(deployments_values)
+        expect(t.exit_code).to eq(0), "Unexpected error code #{t.exit_code} -- #{t.stderr}"
+
+        expect(t.annotations('Ingress/test-webservice-default')).to include('kubernetes.io/ingress.provider' => 'nginx')
+        expect(t.annotations('Ingress/test-webservice-second')).to include('kubernetes.io/ingress.provider' => 'second-provider')
+      end
+    end
+
+    context 'global ingress provider annotations' do
+      let(:deployments_values) do
+        default_values.deep_merge(YAML.safe_load(%(
+          global:
+            ingress:
+              provider: global-provider
+          gitlab:
+            webservice:
+              ingress:
+                enabled: true
+              deployments:
+                default:
+                  ingress:
+                    path: /
+                second:
+                  ingress:
+                    path: /second
+                    provider: second-provider
+        )))
+      end
+
+      it 'properly sets the ingress providers' do
+        t = HelmTemplate.new(deployments_values)
+        expect(t.exit_code).to eq(0), "Unexpected error code #{t.exit_code} -- #{t.stderr}"
+
+        expect(t.annotations('Ingress/test-webservice-default')).to include('kubernetes.io/ingress.provider' => 'global-provider')
+        expect(t.annotations('Ingress/test-webservice-second')).to include('kubernetes.io/ingress.provider' => 'second-provider')
+      end
+    end
+  end
+
+  context 'shutdown.blackoutSeconds' do
+    let(:chart_values) do
+      default_values.deep_merge(YAML.safe_load(%(
+        gitlab:
+          webservice:
+            shutdown:
+              blackoutSeconds: 20
+            # individual configurations
+            deployments:
+              a:
+                ingress:
+                  path: /
+              b:
+                ingress:
+                  path: /b
+              c:
+                ingress:
+                  path: /c
+        )))
+    end
+
+    let(:deployment_values) do
+      YAML.safe_load(%(
+        gitlab:
+          webservice:
+            # individual configurations
+            deployments:
+              a:
+                shutdown:
+                  blackoutSeconds: 120
+              b:
+                shutdown:
+                  blackoutSeconds: 0
+        )).deep_merge(chart_values)
+    end
+
+    it 'setting chart wide applys to all' do
+      t = HelmTemplate.new(chart_values)
+
+      expect(t.exit_code).to eq(0)
+      expect(t.env('Deployment/test-webservice-a', 'webservice')).to include(env_value('SHUTDOWN_BLACKOUT_SECONDS', 20))
+      expect(t.env('Deployment/test-webservice-b', 'webservice')).to include(env_value('SHUTDOWN_BLACKOUT_SECONDS', 20))
+      expect(t.env('Deployment/test-webservice-c', 'webservice')).to include(env_value('SHUTDOWN_BLACKOUT_SECONDS', 20))
+    end
+
+    it 'setting deployment overrides chart when present' do
+      t = HelmTemplate.new(deployment_values)
+
+      expect(t.exit_code).to eq(0)
+      expect(t.env('Deployment/test-webservice-a', 'webservice')).to include(env_value('SHUTDOWN_BLACKOUT_SECONDS', 120))
+      expect(t.env('Deployment/test-webservice-b', 'webservice')).to include(env_value('SHUTDOWN_BLACKOUT_SECONDS', 0))
+      expect(t.env('Deployment/test-webservice-c', 'webservice')).to include(env_value('SHUTDOWN_BLACKOUT_SECONDS', 20))
+    end
+  end
+
+  context 'when workhorse keywatcher flag is enabled' do
+    let(:deployments_values) do
+      default_values.deep_merge(YAML.safe_load(%(
+        gitlab:
+          webservice:
+            deployments:
+              default:
+                workhorse:
+                  keywatcher: false
+                ingress:
+                  path: /
+              api:
+                ingress:
+                  path: /api
+              git:
+                workhorse:
+                  keywatcher: false
+                ingress:
+                  path:
+      )))
+    end
+
+    it 'configmap is generated' do
+      t = HelmTemplate.new(deployments_values)
+      expect(t.exit_code).to eq(0), "Unexpected error code #{t.exit_code} -- #{t.stderr}"
+
+      # Read ConfigMaps from the rendered template
+      configmaps = t.resources_by_kind('ConfigMap')
+      workhorse_config = {}
+      ['default', 'api', 'git'].each do |container|
+        workhorse_config[container] = configmaps.fetch("ConfigMap/test-workhorse-#{container}").fetch("data").fetch("workhorse-config.toml.tpl")
+      end
+
+      expect(workhorse_config['default']).not_to include("[redis]")
+      expect(workhorse_config['api']).to include("[redis]")
+      expect(workhorse_config['git']).not_to include("[redis]")
+    end
+  end
+
+  context 'when emptyDir is customized' do
+    let(:deployments_values) do
+      default_values.deep_merge(YAML.safe_load(%(
+        gitlab:
+          webservice:
+            sharedTmpDir:
+              sizeLimit: 1G
+            sharedUploadDir:
+              sizeLimit: 2G
+              medium: Memory
+      )))
+    end
+
+    it 'properly sets values' do
+      t = HelmTemplate.new(deployments_values)
+      expect(t.exit_code).to eq(0), "Unexpected error code #{t.exit_code} -- #{t.stderr}"
+
+      volumes = t.dig('Deployment/test-webservice-default', 'spec', 'template', 'spec', 'volumes')
+
+      expect(volumes).to include({ "name" => "shared-tmp", "emptyDir" => { "sizeLimit" => "1G" } })
+      expect(volumes).to include({ "name" => "shared-upload-directory", "emptyDir" => { "sizeLimit" => "2G", "medium" => "Memory" } })
+    end
+  end
+
+  context 'when HTTP is active' do
+    it 'does not activate HTTPS' do
+      t = HelmTemplate.new(default_values)
+      expect(t.exit_code).to eq(0), "Unexpected error code #{t.exit_code} -- #{t.stderr}"
+
+      containers = t.dig('Deployment/test-webservice-default', 'spec', 'template', 'spec', 'containers')
+      expect(containers.length).to eq(2)
+      expect(containers[0]['name']).to eq('webservice')
+      expect(containers[1]['name']).to eq('gitlab-workhorse')
+
+      webservice_env = containers[0]['env']
+      env_keys = webservice_env.map { |entry| entry['name'] }
+      expect(webservice_env).to include(env_value('INTERNAL_PORT', '8080'))
+      expect(env_keys).not_to include('SSL_INTERNAL_PORT', 'PUMA_SSL_KEY', 'PUMA_SSL_CERT')
+
+      liveness_probe = containers[0].dig('livenessProbe', 'httpGet')
+      expect(liveness_probe['host']).to be_nil
+      expect(liveness_probe['scheme']).to be_nil
+      expect(liveness_probe['port']).to eq(8080)
+
+      readiness_probe = containers[0].dig('readinessProbe', 'httpGet')
+      expect(readiness_probe['host']).to be_nil
+      expect(readiness_probe['scheme']).to be_nil
+      expect(readiness_probe['port']).to eq(8080)
+
+      webservice_ports = containers[0]['ports']
+      port_names = webservice_ports.map { |entry| entry['name'] }
+      expect(webservice_ports).to include({ "containerPort" => 8080, "name" => 'http-webservice' })
+      expect(webservice_ports).to include({ "containerPort" => 8083, "name" => 'http-metrics-ws' })
+      expect(port_names).to_not include('https-ws')
+
+      workhorse_env = containers[1]['env']
+      expect(workhorse_env).to include(env_value('GITLAB_WORKHORSE_AUTH_BACKEND', 'http://localhost:8080'))
+
+      service_ports = t.dig('Service/test-webservice-default', 'spec', 'ports')
+      service_port_names = service_ports.map { |entry| entry['name'] }
+      expect(service_ports).to include({ 'port' => 8080, 'targetPort' => 'http-webservice', 'protocol' => 'TCP', 'name' => 'http-webservice' })
+      expect(service_ports).to include({ 'port' => 8181, 'targetPort' => 'http-workhorse', 'protocol' => 'TCP', 'name' => 'http-workhorse' })
+      expect(service_ports).to include({ 'port' => 8083, 'targetPort' => 'http-metrics-ws', 'protocol' => 'TCP', 'name' => 'http-metrics-ws' })
+      expect(service_port_names).to_not include('https-ws')
+    end
+  end
+
+  context 'when HTTPS is active' do
+    let(:http_enabled) { true }
+    let(:deployments_values) do
+      default_values.deep_merge(YAML.safe_load(%(
+        gitlab:
+          webservice:
+            http:
+              enabled: #{http_enabled}
+            tls:
+              enabled: true
+            service:
+              tls:
+                externalPort: 8081
+                internalPort: 8081
+      )))
+    end
+
+    context 'with both HTTPS and HTTP' do
+      it 'activates HTTPS but defaults to HTTP for Workhorse backend' do
+        t = HelmTemplate.new(deployments_values)
+        expect(t.exit_code).to eq(0), "Unexpected error code #{t.exit_code} -- #{t.stderr}"
+
+        containers = t.dig('Deployment/test-webservice-default', 'spec', 'template', 'spec', 'containers')
+        expect(containers.length).to eq(2)
+        expect(containers[0]['name']).to eq('webservice')
+        expect(containers[1]['name']).to eq('gitlab-workhorse')
+
+        webservice_env = containers[0]['env']
+        expect(webservice_env).to include(env_value('INTERNAL_PORT', '8080'))
+        expect(webservice_env).to include(env_value('SSL_INTERNAL_PORT', '8081'))
+        expect(webservice_env).to include(env_value('PUMA_SSL_KEY', '/srv/gitlab/config/puma.key'))
+        expect(webservice_env).to include(env_value('PUMA_SSL_CERT', '/srv/gitlab/config/puma.crt'))
+
+        webservice_ports = containers[0]['ports']
+        expect(webservice_ports).to include({ "containerPort" => 8080, "name" => 'http-webservice' })
+        expect(webservice_ports).to include({ "containerPort" => 8081, "name" => 'https-ws' })
+        expect(webservice_ports).to include({ "containerPort" => 8083, "name" => 'http-metrics-ws' })
+
+        workhorse_env = containers[1]['env']
+        expect(workhorse_env).to include(env_value('GITLAB_WORKHORSE_AUTH_BACKEND', 'http://localhost:8080'))
+
+        service_ports = t.dig('Service/test-webservice-default', 'spec', 'ports')
+        expect(service_ports).to include({ 'port' => 8080, 'targetPort' => 'http-webservice', 'protocol' => 'TCP', 'name' => 'http-webservice' })
+        expect(service_ports).to include({ 'port' => 8181, 'targetPort' => 'http-workhorse', 'protocol' => 'TCP', 'name' => 'http-workhorse' })
+        expect(service_ports).to include({ 'port' => 8081, 'targetPort' => 'https-ws', 'protocol' => 'TCP', 'name' => 'https-ws' })
+        expect(service_ports).to include({ 'port' => 8083, 'targetPort' => 'http-metrics-ws', 'protocol' => 'TCP', 'name' => 'https-metrics-ws' })
+      end
+    end
+
+    context 'with only HTTPS' do
+      let(:http_enabled) { false }
+
+      it 'omits HTTP access' do
+        t = HelmTemplate.new(deployments_values)
+        expect(t.exit_code).to eq(0), "Unexpected error code #{t.exit_code} -- #{t.stderr}"
+
+        containers = t.dig('Deployment/test-webservice-default', 'spec', 'template', 'spec', 'containers')
+        expect(containers.length).to eq(2)
+        expect(containers[0]['name']).to eq('webservice')
+        expect(containers[1]['name']).to eq('gitlab-workhorse')
+
+        webservice_env = containers[0]['env']
+        env_keys = webservice_env.map { |entry| entry['name'] }
+        expect(env_keys).not_to include('INTERNAL_PORT')
+        expect(webservice_env).to include(env_value('SSL_INTERNAL_PORT', '8081'))
+        expect(webservice_env).to include(env_value('PUMA_SSL_KEY', '/srv/gitlab/config/puma.key'))
+        expect(webservice_env).to include(env_value('PUMA_SSL_CERT', '/srv/gitlab/config/puma.crt'))
+
+        liveness_probe = containers[0].dig('livenessProbe', 'httpGet')
+        expect(liveness_probe['host']).to be_nil
+        expect(liveness_probe['scheme']).to eq('HTTPS')
+        expect(liveness_probe['port']).to eq(8081)
+
+        readiness_probe = containers[0].dig('readinessProbe', 'httpGet')
+        expect(readiness_probe['host']).to be_nil
+        expect(readiness_probe['scheme']).to eq('HTTPS')
+        expect(readiness_probe['port']).to eq(8081)
+
+        webservice_ports = containers[0]['ports']
+        port_names = webservice_ports.map { |entry| entry['name'] }
+        expect(webservice_ports).to include({ 'containerPort' => 8081, 'name' => 'https-ws' })
+        expect(webservice_ports).to include({ 'containerPort' => 8083, 'name' => 'http-metrics-ws' })
+        expect(port_names).to_not include('http-webservice')
+
+        workhorse_env = containers[1]['env']
+        expect(workhorse_env).to include(env_value('GITLAB_WORKHORSE_AUTH_BACKEND', 'http://localhost:8080'))
+
+        service_ports = t.dig('Service/test-webservice-default', 'spec', 'ports')
+        service_port_names = service_ports.map { |entry| entry['name'] }
+        expect(service_port_names).not_to include('http-webservice')
+        expect(service_ports).to include({ 'port' => 8181, 'targetPort' => 'http-workhorse', 'protocol' => 'TCP', 'name' => 'http-workhorse' })
+        expect(service_ports).to include({ 'port' => 8081, 'targetPort' => 'https-ws', 'protocol' => 'TCP', 'name' => 'https-ws' })
+        expect(service_ports).to include({ 'port' => 8083, 'targetPort' => 'http-metrics-ws', 'protocol' => 'TCP', 'name' => 'https-metrics-ws' })
+      end
+    end
+  end
+
+  context 'volumes' do
+    using RSpec::Parameterized::TableSyntax
+    where(:nameOverride, :expected_deployment_name, :expected_configmap_name) do
+      nil                | 'test-webservice-default'       | 'test-webservice'
+      'testnameoverride' | 'test-testnameoverride-default' | 'test-testnameoverride'
+    end
+
+    with_them do
+      it 'refers to the ConfigMap by the correct name' do
+        values = default_values.deep_merge(YAML.safe_load(%(
+          gitlab:
+            webservice:
+              nameOverride: #{nameOverride}
+        )))
+
+        t = HelmTemplate.new(values)
+        expect(t.exit_code).to eq(0), "Unexpected error code #{t.exit_code} -- #{t.stderr}"
+
+        volumes = t.dig("Deployment/#{expected_deployment_name}", 'spec', 'template', 'spec', 'volumes')
+        expect(volumes).to include({ "name" => "webservice-config", "configMap" => { "name" => expected_configmap_name } })
+
+        expect(t.dig("ConfigMap/#{expected_configmap_name}")).to be_truthy
+      end
+    end
+  end
+
+  context 'when workhorse health check is enabled' do
+    let(:deployments_values) do
+      default_values.deep_merge(YAML.safe_load(%(
+        gitlab:
+          webservice:
+            workhorse:
+              healthcheckListener:
+                enabled: true
+      )))
+    end
+
+    it 'preStop hooks and readiness probes configured properly for workhorse and gitlab-workhorse containers' do
+      t = HelmTemplate.new(deployments_values)
+      expect(t.exit_code).to eq(0), "Unexpected error code #{t.exit_code} -- #{t.stderr}"
+
+      # Read ConfigMaps from the rendered template
+      workhorse = t.find_container(item_key('Deployment', 'default'), 'gitlab-workhorse')
+      expect(workhorse).not_to have_key('lifecycle')
+      expect(workhorse['readinessProbe']).to have_key('httpGet')
+      expect(workhorse['readinessProbe']).not_to have_key('exec')
+
+      webservice = t.find_container(item_key('Deployment', 'default'), 'webservice')
+      expect(webservice).not_to have_key('readinessProbe')
+    end
+  end
+
+  context "Gateway API" do
+    let(:deployment_values) do
+      default_values.deep_merge(YAML.safe_load(%(
+        global:
+          gatewayApi:
+            enabled: true
+          ingress:
+            enabled: false
+      )))
+    end
+
+    let(:template) { HelmTemplate.new(deployment_values) }
+    let(:webservice_route) { template["HTTPRoute/test-gitlab"] }
+
+    context "only default deployment" do
+      it 'configures the default backend ref' do
+        expect(template.exit_code).to eq(0), "Unexpected error code #{template.exit_code} -- #{template.stderr}"
+        expect(webservice_route["spec"]["rules"]).to eq(YAML.safe_load(%(
+          - backendRefs:
+            - kind: Service
+              name: test-webservice-default
+              port: 8181
+              weight: 1
+            matches:
+            - path:
+                type: PathPrefix
+                value: "/"
+            name: default-root
+            timeouts:
+              backendRequest: 0s
+              request: 0s
+        )))
+      end
+    end
+
+    context "default deployment with per-rule filters" do
+      let(:deployment_values) do
+        HelmTemplate.with_defaults(%(
+        gitlab:
+          webservice:
+            deployments:
+              default:
+                gatewayRoute:
+                  rules:
+                  - name: root
+                    matches:
+                    - path:
+                        type: PathPrefix
+                        value: /
+                    timeouts:
+                      request: 15s
+                      backendRequest: 15s
+                    filters:
+                    - type: RequestHeaderModifier
+                      requestHeaderModifier:
+                        remove:
+                        - X-Forwarded-Host
+                  - name: long-running
+                    matches:
+                    - path:
+                        type: RegularExpression
+                        value: "^/.*/ssh-receive-pack$"
+                    - path:
+                        type: RegularExpression
+                        value: "^/.*/ssh-upload-pack$"
+                    - path:
+                        type: RegularExpression
+                        value: "^/.*/git-receive-pack$"
+                    - path:
+                        type: RegularExpression
+                        value: "^/.*/git-upload-pack$"
+                    timeouts:
+                      request: 0s
+                      backendRequest: 0s
+        )).deep_merge(super())
+      end
+
+      it 'renders filters on rules that have them' do
+        expect(template.exit_code).to eq(0), "Unexpected error code #{template.exit_code} -- #{template.stderr}"
+        rules = webservice_route["spec"]["rules"]
+        # root rule has filters
+        expect(rules[0]['filters'].length).to eq(1)
+        expect(rules[0]['filters'][0]['type']).to eq('RequestHeaderModifier')
+        # long-running rule has no filters (not specified)
+        expect(rules[1]).not_to have_key('filters')
+      end
+    end
+
+    context "multiple deployments" do
+      let(:deployment_values) do
+        HelmTemplate.with_defaults(%(
+        gitlab:
+          webservice:
+            deployments:
+              a:
+                gatewayRoute:
+                  rules:
+                  - matches:
+                    - { path: { value: '/a' } }
+              b:
+                gatewayRoute:
+                  rules:
+                  - name: custom-rule
+                    matches:
+                    - { path: { value: '/b' } }
+              c: {}
+              d:
+                gatewayRoute:
+                  rules: []
+        )).deep_merge(super())
+      end
+
+      it 'configures the default backend ref' do
+        expect(template.exit_code).to eq(0), "Unexpected error code #{template.exit_code} -- #{template.stderr}"
+        # a deployment: creating matching /a only
+        expect(webservice_route["spec"]["rules"][0]["matches"][0]["path"]["value"]).to eq("/a")
+        expect(webservice_route["spec"]["rules"][0].keys).not_to include('name')
+        # b deployment: created matching /b only
+        expect(webservice_route["spec"]["rules"][1]["matches"][0]["path"]["value"]).to eq("/b")
+        expect(webservice_route["spec"]["rules"][1]["name"]).to eq("b-custom-rule")
+        # c deployment: created with default rules (root only)
+        expect(webservice_route["spec"]["rules"][2]["name"]).to eq("c-root")
+        # d deployment: only 3 rules created, none for d deployment
+        expect(webservice_route["spec"]["rules"].count).to eq(3)
+      end
+    end
+  end
+end
