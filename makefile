@@ -5,6 +5,10 @@ create-cluster:
 
 	make install-jenkins
 
+	make deploy-gitlab-infra-dependencies NAMESPACE=my-gitlab
+
+	make install-gitlab-helm
+
 delete-cluster:
 	kind delete cluster
 
@@ -31,19 +35,25 @@ install-gitlab-helm-dependencies:
 	helm repo update
 	cd ./charts/gitlab && helm dependency build
 
+deploy-gitlab-infra-dependencies:
+	bash charts/gitlab/scripts/dev_dependencies.sh setup
+	
 install-gitlab-helm:
 	helm install my-gitlab ./charts/gitlab \
-		-f manifests/overrides/gitlab/gitlab-local-values.yaml \
+		--set global.hosts.domain=127.0.0.1.nip.io \
+		-f manifests/overrides/gitlab/dev-external.values.yaml \
+		-f manifests/overrides/gitlab/values-base.yaml \
+		-f manifests/overrides/gitlab/values-ssl.yaml \
 		-n my-gitlab
 
 install-gitlab:
 	make install-gitlab-helm-dependencies
 
-	make install-gitlab-helm
+	make install-gitlab-helms
 
 upgrade-gitlab:
 	make install-gitlab-helm-dependencies
 
 	helm upgrade my-gitlab ./charts/gitlab \
 		-f manifests/overrides/gitlab/gitlab-local-values.yaml \
-		-n my-gitlab
+		-n gitlab

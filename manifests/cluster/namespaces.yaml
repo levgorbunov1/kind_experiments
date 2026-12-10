@@ -6,11 +6,3 @@ metadata:
   labels:
     app.kubernetes.io/name: jenkins
     app.kubernetes.io/part-of: ci-cd
----
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: my-gitlab
-  labels:
-    app.kubernetes.io/name: gitlab
-    app.kubernetes.io/part-of: source-control
