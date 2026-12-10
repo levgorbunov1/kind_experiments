@@ -9,6 +9,8 @@ create-cluster:
 
 	make install-gitlab-helm
 
+	echo 'access GitLab at https://gitlab.127.0.0.1.nip.io'
+
 delete-cluster:
 	kind delete cluster
 
@@ -22,7 +24,7 @@ upgrade-jenkins:
 		--set namespaceOverride=my-jenkins \
 		--set controller.serviceType=NodePort
 
-get-admin-password:
+get-jenkins-admin-password:
 	kubectl exec -n my-jenkins -it my-jenkins-0 -c jenkins -- /bin/cat /run/secrets/additional/chart-admin-password && echo
 
 install-gitlab-helm-dependencies:
@@ -46,14 +48,23 @@ install-gitlab-helm:
 		-f manifests/overrides/gitlab/values-ssl.yaml \
 		-n my-gitlab
 
+upgrade-gitlab:
+	helm upgrade my-gitlab ./charts/gitlab \
+		--set global.hosts.domain=127.0.0.1.nip.io \
+		-f manifests/overrides/gitlab/dev-external.values.yaml \
+		-f manifests/overrides/gitlab/values-base.yaml \
+		-f manifests/overrides/gitlab/values-ssl.yaml \
+		-n my-gitlab
+
 install-gitlab:
 	make install-gitlab-helm-dependencies
 
-	make install-gitlab-helms
+	make install-gitlab-helm
 
-upgrade-gitlab:
-	make install-gitlab-helm-dependencies
+trust-gitlab-ca:
+	kubectl get secret my-gitlab-wildcard-tls-ca -n my-gitlab -ojsonpath='{.data.cfssl_ca}' | base64 --decode > gitlab.127.0.0.1.nip.io.ca.pem
 
-	helm upgrade my-gitlab ./charts/gitlab \
-		-f manifests/overrides/gitlab/gitlab-local-values.yaml \
-		-n gitlab
+	security add-trusted-cert -r trustRoot -k "$$HOME/Library/Keychains/login.keychain-db" gitlab.127.0.0.1.nip.io.ca.pem
+
+get-gitlab-root-password:
+	kubectl get secret my-gitlab-gitlab-initial-root-password -n my-gitlab -ojsonpath='{.data.password}' | base64 --decode && echo

@@ -7,7 +7,11 @@ certmanager-issuer:
 global:
   # hosts:
     # domain: (your host IP).nip.io
+  gatewayApi:
+    enabled: false
+    installEnvoy: false
   ingress:
+    enabled: true
     configureCertmanager: false
   shell:
     port: 32023
@@ -17,11 +21,13 @@ installCertmanager: false
 
 # Specify NodePorts for NGINX and reduce replicas to 1
 nginx-ingress:
+  enabled: true
   controller:
     replicaCount: 1
     minAavailable: 1
     service:
       type: NodePort
+      externalTrafficPolicy: Cluster
       nodePorts:
         # gitlab-shell port value below must match the KinD config file:
         #   nodes[0].extraPortMappings[1].containerPort

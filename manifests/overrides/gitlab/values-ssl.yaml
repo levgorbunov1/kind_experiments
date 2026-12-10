@@ -13,4 +13,4 @@ nginx-ingress:
 gitlab-runner:
   # "gitlab-wildcard-tls-chain" assumes your release name is "gitlab". If it is set to something else,
   #   replace "gitlab" below with your own release name.
-  certsSecretName: gitlab-wildcard-tls-chain
+  certsSecretName: my-gitlab-wildcard-tls-chain
