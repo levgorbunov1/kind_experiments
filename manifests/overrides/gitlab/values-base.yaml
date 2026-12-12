@@ -35,17 +35,16 @@ nginx-ingress:
 
 # Allow privileged runners for Docker-in-Docker pipelines
 gitlab-runner:
-  runners:
-    privileged: true
+  install: false
 
 # Disable services that are not likely needed for local testing.
 # Feel free to adjust these lines if services are indeed needed.
 prometheus:
   install: false
+
 registry:
-  hpa:
-    minReplicas: 1
-    maxReplicas: 1
+  enabled: false
+
 gitlab:
   gitlab-shell:
     minReplicas: 1
