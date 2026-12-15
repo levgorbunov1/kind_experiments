@@ -15,6 +15,9 @@ nodes:
   - containerPort: 32023 # Gitlab Nginx SSH
     hostPort: 32023
     listenAddress: "0.0.0.0"
+  - containerPort: 32517 # Web app
+    hostPort: 32517
+    listenAddress: "0.0.0.0"
 - role: worker
   extraPortMappings:
   - containerPort: 31338 # Jenkins
@@ -25,4 +28,7 @@ nodes:
     listenAddress: "0.0.0.0"
   - containerPort: 32023 # Gitlab Nginx SSH
     hostPort: 32024
+    listenAddress: "0.0.0.0"
+  - containerPort: 32517 # Web app
+    hostPort: 32518
     listenAddress: "0.0.0.0"

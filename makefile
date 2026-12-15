@@ -5,9 +5,6 @@ create-cluster:
 
 	make install-jenkins
 
-	echo 'Jenkins admin password:'
-	make get-jenkins-admin-password
-
 	make deploy-gitlab-infra-dependencies NAMESPACE=my-gitlab
 
 	make install-gitlab-helm
@@ -76,3 +73,9 @@ trust-gitlab-ca:
 
 get-gitlab-root-password:
 	kubectl get secret my-gitlab-gitlab-initial-root-password -n my-gitlab -ojsonpath='{.data.password}' | base64 --decode && echo
+
+eject-gitlab-creds:
+	git credential reject <<EOF \
+	protocol=https \
+	host=gitlab.127.0.0.1.nip.io \
+	EOF
