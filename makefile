@@ -9,6 +9,8 @@ create-cluster:
 
 	make install-gitlab-helm
 
+	make trust-gitlab-ca
+
 	echo 'access GitLab at https://gitlab.127.0.0.1.nip.io'
 
 delete-cluster:
