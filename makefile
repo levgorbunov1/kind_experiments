@@ -5,11 +5,17 @@ create-cluster:
 
 	make install-jenkins
 
+	echo 'Jenkins admin password:'
+	make get-jenkins-admin-password
+
 	make deploy-gitlab-infra-dependencies NAMESPACE=my-gitlab
 
 	make install-gitlab-helm
 
 	make trust-gitlab-ca
+
+	echo 'GitLab root password:'
+	make get-gitlab-root-password
 
 	echo 'access GitLab at https://gitlab.127.0.0.1.nip.io'
 
