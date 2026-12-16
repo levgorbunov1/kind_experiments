@@ -1,0 +1,44 @@
+app:
+  service:
+    port: 80
+    targetPort: 8501
+    nodePort: 32517
+
+  deployment:
+    env:
+      APP_ENV: "local"
+      COH_REPORT_S3_URI: ""
+
+      AUTH_DISABLED: true
+      ENTRA_TENANT_ID: ""
+      ENTRA_CLIENT_ID: ""
+      ENTRA_CLIENT_SECRET: ""
+      ENTRA_COOKIE_SECRET: ""
+
+    dashboards:
+      showback_report:
+        name: "showback-report"
+        replicaCount: 1
+        serviceAccountName: "mvp-dashboards-sa"
+        image:
+          repository: ""
+          tag: ""
+        resources:
+          requests:
+            cpu: "500m"
+            memory: "500M"
+          limits:
+            cpu: "500m"
+            memory: "500M"
+        env:
+          ATHENA_REGION: ""
+          ATHENA_ROLE: ""
+          ATHENA_OUTPUT_LOCATION: ""
+          ATHENA_WORKGROUP: ""
+
+          ATHENA_CACHE_TTL_SECONDS: "121212"
+          ATHENA_CACHE_DATABASE: ""
+          ATHENA_CACHE_QUERY: ""
+          REDIS_HOST: ""
+          REDIS_PASSWORD: ""
+          REDIS_PORT: "1212"

@@ -1,0 +1,20 @@
+{{- $root := . -}}
+{{- range $key, $dashboard := .Values.app.deployment.dashboards }}
+{{- $context := dict "root" $root "key" $key "dashboard" $dashboard }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "application.dashboard.fullname" $context }}
+  labels:
+    {{- include "application.dashboard.labels" $context | nindent 4 }}
+spec:
+  type: NodePort
+  ports:
+    - port: {{ $root.Values.app.service.port }}
+      targetPort: {{ $root.Values.app.service.targetPort }}
+      nodePort: {{ $root.Values.app.service.nodePort }}
+      name: https
+  selector:
+    {{- include "application.dashboard.selectorLabels" $context | nindent 4 }}
+{{- end }}
