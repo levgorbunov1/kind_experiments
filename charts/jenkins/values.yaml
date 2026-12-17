@@ -547,7 +547,6 @@ controller:
                       git {
                         remote {
                           url('http://my-gitlab-webservice-default.my-gitlab.svc.cluster.local:8181/kind_experiments/example_streamlit_dashboard.git')
-                          credentials('gitlab-read')
                         }
                         branch('*/main')
                       }
