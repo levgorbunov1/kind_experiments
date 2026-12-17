@@ -435,7 +435,8 @@ controller:
   installLatestSpecifiedPlugins: false
 
   # -- List of plugins to install in addition to those listed in controller.installPlugins
-  additionalPlugins: []
+  additionalPlugins:
+    - job-dsl:latest
 
   # Without this; whenever the controller gets restarted (Evicted, etc.) it will fetch plugin updates that have the potential to cause breakage.
   # Note that for this to work, `persistence.enabled` needs to be set to `true`
@@ -535,7 +536,26 @@ controller:
     configUrls: []
     # - https://acme.org/jenkins.yaml
     # -- List of Jenkins Config as Code scripts
-    configScripts: {}
+    configScripts:
+      gitlab-pipeline: |
+        jobs:
+          - script: |
+              pipelineJob('deploy-streamlit-dashboard') {
+                definition {
+                  cpsScm {
+                    scm {
+                      git {
+                        remote {
+                          url('http://my-gitlab-webservice-default.my-gitlab.svc.cluster.local:8181/kind_experiments/example_streamlit_dashboard.git')
+                          credentials('gitlab-read')
+                        }
+                        branch('*/main')
+                      }
+                    }
+                    scriptPath('pipelines/Jenkinsfile')
+                  }
+                }
+              }
     #  welcome-message: |
     #    jenkins:
     #      systemMessage: Welcome to our CI\CD server. This Jenkins is configured and managed 'as code'.
