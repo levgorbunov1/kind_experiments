@@ -84,3 +84,16 @@ build-load-jenkins-agent:
 	docker build -t levgorbunov1/jenkins-inbound-agent:latest ./images/jenkins-agent
 
 	kind load docker-image levgorbunov1/jenkins-inbound-agent:latest
+
+docker-run-jenkins-agent:
+	docker run -it --name jenkins-agent \
+		--mount type=volume,src=certs,dst=/certs/client \
+		-e DOCKER_HOST=tcp://localhost:2376 \
+		-e DOCKER_CERT_PATH=/certs/client \
+		-e DOCKER_TLS_VERIFY=1 \
+		levgorbunov1/jenkins-inbound-agent:latest bash
+
+doccker-run-dind-sidecar:
+	docker run -d --name sidecar --privileged \
+		--network container:jenkins-agent \
+		--mount type=volume,src=certs,dst=/certs/client docker:dind
