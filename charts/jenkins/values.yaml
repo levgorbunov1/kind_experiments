@@ -1058,9 +1058,9 @@ agent:
     # -- Registry to pull the agent jnlp image from
     registry: ""
     # -- Repository to pull the agent jnlp image from
-    repository: "jenkins/inbound-agent"
+    repository: "levgorbunov1/jenkins-inbound-agent"
     # -- Tag of the image to pull
-    tag: "3396.ve02b_5cde31b_2-5-jdk25"
+    tag: "latest"
   # -- Configure working directory for default agent
   workingDir: "/home/jenkins/agent"
   nodeUsageMode: "NORMAL"

@@ -79,3 +79,8 @@ eject-gitlab-creds:
 	protocol=https \
 	host=gitlab.127.0.0.1.nip.io \
 	EOF
+
+build-load-jenkins-agent:
+	docker build -t levgorbunov1/jenkins-inbound-agent:latest ./images/jenkins-agent
+
+	kind load docker-image levgorbunov1/jenkins-inbound-agent:latest
